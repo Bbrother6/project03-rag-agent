@@ -1,0 +1,152 @@
+"""客服知识库 Agent（Agentic RAG）
+
+用法：
+    python agent.py "耳机有质量问题，退货的运费谁出？"   # 真模型（需要 DEEPSEEK_API_KEY）
+    python agent.py --demo                              # 离线演示（不需要 key）
+
+核心思路：把「检索知识库」包成一个工具，由模型自己决定要不要调用。
+"""
+
+import os
+import sys
+
+from langchain.agents import create_agent
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import tool
+
+from kb import build_index, load_docs, search, split_chunks, tokenize
+
+BASE_URL = "https://api.deepseek.com"
+MODEL_NAME = "deepseek-chat"
+TOP_K = 3
+THRESHOLD = 0.25
+
+
+# ---------- 知识库：启动时加载一次 ----------
+def _load_chunks():
+    chunks = []
+    for doc in load_docs():
+        for text in split_chunks(doc["text"]):
+            chunks.append({"source": doc["source"], "text": text, "tokens": tokenize(text)})
+    return chunks
+
+
+CHUNKS = _load_chunks()
+IDF = build_index(CHUNKS)
+
+
+# ---------- 工具 ----------
+@tool
+def search_knowledge(query: str) -> str:
+    """在客服知识库中检索资料。当用户询问退换货、物流配送、会员积分、发票等问题时使用。"""
+    hits = search(query, CHUNKS, IDF, top_k=TOP_K)
+
+    if not hits or hits[0][0] < THRESHOLD:
+        return "知识库中没有找到相关内容。请如实告诉用户你没有这方面的资料。"
+
+    seen = set()
+    lines = []
+    for score, chunk in hits:
+        if chunk["text"] in seen:  # 去重：不同 query 可能命中同一段
+            continue
+        seen.add(chunk["text"])
+        lines.append(f"[{chunk['source']} | 相似度 {score:.2f}] {chunk['text']}")
+    return "\n---\n".join(lines)
+
+
+@tool
+def calculator(expr: str) -> str:
+    """计算一个数学表达式，例如 12*8 或 9*1.8+32。"""
+    try:
+        return str(eval(expr))
+    except Exception:
+        return "算不了"
+
+
+# ---------- 离线演示用的「剧本模型」 ----------
+class ScriptedModel(BaseChatModel):
+    responses: list
+    idx: int = 0
+
+    @property
+    def _llm_type(self):
+        return "scripted"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        msg = self.responses[min(self.idx, len(self.responses) - 1)]
+        self.idx += 1
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+DEMO_QUESTION = "耳机有质量问题，退货的运费谁出？"
+DEMO_RESPONSES = [
+    AIMessage(content="", tool_calls=[
+        {"name": "search_knowledge", "args": {"query": "质量问题 退货 运费"}, "id": "call_1"}
+    ]),
+    AIMessage(content="质量问题导致的退货，运费由本店承担，您不需要支付寄回运费。"),
+]
+
+
+# ---------- 组装 Agent ----------
+def build_agent(offline=False):
+    if offline:
+        model = ScriptedModel(responses=DEMO_RESPONSES)
+    else:
+        from langchain_openai import ChatOpenAI
+
+        model = ChatOpenAI(
+            model=MODEL_NAME,
+            base_url=BASE_URL,
+            api_key=os.getenv("DEEPSEEK_API_KEY"),
+            temperature=0,
+        )
+    return create_agent(model, tools=[search_knowledge, calculator])
+
+
+def print_trace(result):
+    for m in result["messages"]:
+        name = type(m).__name__
+        print(f"{name:13s} | {str(m.content).replace(chr(10), ' ')[:80]}")
+        for tc in getattr(m, "tool_calls", None) or []:
+            print(f"{'':13s}   → {tc['name']}({tc['args']})")
+
+
+def main():
+    args = sys.argv[1:]
+    offline = "--demo" in args
+    args = [a for a in args if a != "--demo"]
+
+    if not args and not offline:
+        print('用法：python agent.py "你的问题"')
+        print("      python agent.py --demo   （离线演示，无需 key）")
+        return
+
+    question = args[0] if args else DEMO_QUESTION
+
+    if not offline and not os.getenv("DEEPSEEK_API_KEY"):
+        print("未检测到 DEEPSEEK_API_KEY。")
+        print('先设置：$env:DEEPSEEK_API_KEY="sk-..."')
+        print("或改用离线演示：python agent.py --demo")
+        return
+
+    print(f"模式：{'离线演示' if offline else '真模型 ' + MODEL_NAME}")
+    print(f"问题：{question}\n")
+
+    agent = build_agent(offline=offline)
+    result = agent.invoke({"messages": [{"role": "user", "content": question}]})
+
+    print("--- 消息轨迹 ---")
+    print_trace(result)
+
+    final = result["messages"][-1].content
+    print("\n--- 回答 ---")
+    print(final)
+
+
+if __name__ == "__main__":
+    main()
