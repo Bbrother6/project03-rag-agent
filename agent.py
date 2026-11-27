@@ -16,7 +16,8 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 
-from kb import build_index, load_docs, search, split_chunks, tokenize
+from kb import build_index, load_docs, split_chunks, tokenize
+from hybrid import hybrid_search
 
 BASE_URL = "https://api.deepseek.com"
 MODEL_NAME = "deepseek-chat"
@@ -41,9 +42,9 @@ IDF = build_index(CHUNKS)
 @tool
 def search_knowledge(query: str) -> str:
     """在客服知识库中检索资料。当用户询问退换货、物流配送、会员积分、发票等问题时使用。"""
-    hits = search(query, CHUNKS, IDF, top_k=TOP_K)
+    hits, best = hybrid_search(query, CHUNKS, IDF, top_k=TOP_K)
 
-    if not hits or hits[0][0] < THRESHOLD:
+    if not hits or best < THRESHOLD:
         return "知识库中没有找到相关内容。请如实告诉用户你没有这方面的资料。"
 
     seen = set()
@@ -52,7 +53,7 @@ def search_knowledge(query: str) -> str:
         if chunk["text"] in seen:  # 去重：不同 query 可能命中同一段
             continue
         seen.add(chunk["text"])
-        lines.append(f"[{chunk['source']} | 相似度 {score:.2f}] {chunk['text']}")
+        lines.append(f"[{chunk['source']} | 融合分 {score:.2f}] {chunk['text']}")
     return "\n---\n".join(lines)
 
 

@@ -1,0 +1,121 @@
+"""混合检索：BM25 + TF-IDF 向量，用 RRF 融合
+
+为什么要有这个文件：
+    单一检索器各有短板——BM25 精确匹配强但不懂语义，向量懂语义但精确匹配弱。
+    混合召回取长补短，再用 RRF 融合两路排名。
+
+RRF（Reciprocal Rank Fusion）：
+    分数 = Σ 1 / (k + 名次)
+    只看排名、不看原始分数，所以能融合量纲完全不同的检索器，业界最常用。
+
+接真 embedding 的位置在 `vector_rank` 里标了 TODO。
+"""
+
+import math
+from collections import Counter
+
+from kb import cosine, tokenize
+
+RRF_K = 60
+
+
+# ============================================================
+# BM25
+# ============================================================
+class BM25:
+    """TF-IDF 的改进版，多了「词频饱和」和「文档长度归一化」。
+
+    直觉：
+    - 一个词出现越多越相关，但增长会饱和（不会因为出现 100 次就加 100 分）
+    - 文档越长越容易撞词，所以要按长度打折
+    - 词在库里越少见，越有区分度
+    """
+
+    def __init__(self, docs_tokens, k1=1.5, b=0.75):
+        self.tfs = [Counter(d) for d in docs_tokens]
+        self.dls = [len(d) for d in docs_tokens]
+        self.N = len(docs_tokens) or 1
+        self.avgdl = sum(self.dls) / self.N or 1
+        self.k1 = k1
+        self.b = b
+
+        df = Counter()
+        for tokens in docs_tokens:
+            for t in set(tokens):
+                df[t] += 1
+
+        self.idf = {
+            t: math.log((self.N - n + 0.5) / (n + 0.5) + 1) for t, n in df.items()
+        }
+
+    def scores(self, query_tokens):
+        out = []
+        for i, tf in enumerate(self.tfs):
+            s = 0.0
+            dl = self.dls[i]
+            for t in query_tokens:
+                if t not in tf:
+                    continue
+                f = tf[t]
+                denom = f + self.k1 * (1 - self.b + self.b * dl / self.avgdl)
+                s += self.idf.get(t, 0.0) * (f * (self.k1 + 1)) / denom
+            out.append(s)
+        return out
+
+
+# ============================================================
+# 两路召回
+# ============================================================
+def bm25_rank(query, chunks):
+    model = BM25([c["tokens"] for c in chunks])
+    scores = model.scores(tokenize(query))
+    order = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
+    return order, scores
+
+
+def vector_rank(query, chunks, idf):
+    """向量路。当前用 TF-IDF 余弦，零依赖。
+
+    换成真 embedding 只需要改这里：
+        1. 把 chunks 的 text 批量送去 embedding，得到 doc_vecs（建索引时做一次）
+        2. query 也 embed 一次
+        3. 用 cosine(query_vec, doc_vec) 算相似度
+    下面的排序和融合逻辑完全不用动。
+    """
+    tokens = tokenize(query)
+    tf = Counter(tokens)
+    n = len(tokens) or 1
+    query_vec = {t: (c / n) * idf[t] for t, c in tf.items() if t in idf}
+
+    sims = [cosine(query_vec, c["vec"]) for c in chunks]
+    order = sorted(range(len(chunks)), key=lambda i: sims[i], reverse=True)
+    return order, sims
+
+
+# ============================================================
+# RRF 融合
+# ============================================================
+def rrf_fuse(ranked_lists, k=RRF_K):
+    scores = {}
+    for ranked in ranked_lists:
+        for rank, idx in enumerate(ranked, start=1):
+            scores[idx] = scores.get(idx, 0.0) + 1.0 / (k + rank)
+    return sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
+
+
+def hybrid_search(query, chunks, idf, top_k=3, candidate_k=10):
+    """返回 (hits, best_similarity)。
+
+    hits: [(归一化分数, chunk), ...]
+    best_similarity: 向量路的最高余弦，用来判断「到底有没有找到」
+    """
+    bm25_order, _ = bm25_rank(query, chunks)
+    vec_order, vec_scores = vector_rank(query, chunks, idf)
+
+    fused = rrf_fuse([bm25_order[:candidate_k], vec_order[:candidate_k]])
+
+    # 归一化：两路都排第 1 时 = 1.0
+    max_possible = 2 * (1.0 / (RRF_K + 1))
+    hits = [(score / max_possible, chunks[idx]) for idx, score in fused[:top_k]]
+
+    return hits, max(vec_scores) if vec_scores else 0.0
