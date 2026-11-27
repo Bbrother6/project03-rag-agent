@@ -14,6 +14,7 @@ RRF（Reciprocal Rank Fusion）：
 import math
 from collections import Counter
 
+import embedding
 from kb import cosine, tokenize
 
 RRF_K = 60
@@ -73,15 +74,20 @@ def bm25_rank(query, chunks):
     return order, scores
 
 
-def vector_rank(query, chunks, idf):
-    """向量路。当前用 TF-IDF 余弦，零依赖。
+def vector_rank(query, chunks, idf, use_embedding=True):
+    """向量路。
 
-    换成真 embedding 只需要改这里：
-        1. 把 chunks 的 text 批量送去 embedding，得到 doc_vecs（建索引时做一次）
-        2. query 也 embed 一次
-        3. 用 cosine(query_vec, doc_vec) 算相似度
-    下面的排序和融合逻辑完全不用动。
+    use_embedding=True  且有 fastembed → 用 bge 真语义向量
+    否则 → 退回 TF-IDF 余弦（只认字面）
+
+    两种情况下，排序和融合逻辑完全一样。
     """
+    if use_embedding and embedding.available():
+        embedding.attach(chunks)
+        query_vec = embedding.embed([query])[0]
+        sims = [embedding.cos_vec(query_vec, c["emb"]) for c in chunks]
+        return sorted(range(len(chunks)), key=lambda i: sims[i], reverse=True), sims
+
     tokens = tokenize(query)
     tf = Counter(tokens)
     n = len(tokens) or 1

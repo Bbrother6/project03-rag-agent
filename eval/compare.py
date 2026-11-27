@@ -1,4 +1,4 @@
-"""对比三种检索方式：TF-IDF / BM25 / 混合
+﻿"""对比三种检索方式：TF-IDF / BM25 / 混合
 
 跑法：python eval/compare.py
 只统计库内 18 条题目的 top1 / top3 命中率。
@@ -20,14 +20,17 @@ CANDIDATE_K = 10
 
 def ranking(mode, question, chunks, idf):
     if mode == "tfidf":
-        order, _ = vector_rank(question, chunks, idf)
+        order, _ = vector_rank(question, chunks, idf, use_embedding=False)
         return order[:TOP_K]
     if mode == "bm25":
         order, _ = bm25_rank(question, chunks)
         return order[:TOP_K]
+    if mode == "vector":
+        order, _ = vector_rank(question, chunks, idf, use_embedding=True)
+        return order[:TOP_K]
 
     bm, _ = bm25_rank(question, chunks)
-    vec, _ = vector_rank(question, chunks, idf)
+    vec, _ = vector_rank(question, chunks, idf, use_embedding=True)
     fused = rrf_fuse([bm[:CANDIDATE_K], vec[:CANDIDATE_K]])
     return [idx for idx, _ in fused[:TOP_K]]
 
@@ -46,7 +49,7 @@ def main():
     print("-" * 32)
 
     detail = {}
-    for mode in ("tfidf", "bm25", "hybrid"):
+    for mode in ("tfidf", "bm25", "vector", "hybrid"):
         h1 = h3 = 0
         misses = []
         for case in in_scope:
