@@ -1,0 +1,103 @@
+"""FastAPI 服务：把 Agent 暴露成 HTTP 接口（带 API Key 鉴权）
+
+跑法：
+    setx APP_API_KEYS "key1,key2"   # 可选，不配会自动生成一个临时 key
+    python api.py
+    浏览器打开 http://127.0.0.1:8000/docs
+
+接口：
+    GET  /health   健康检查（公开，方便监控探活）
+    POST /chat     需要请求头 X-API-Key
+"""
+
+import os
+import secrets
+
+import uvicorn
+from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel
+
+from agent import MODEL_NAME, build_agent, search_knowledge
+
+
+# ---------- 鉴权：启动时载入允许的 key ----------
+def load_api_keys():
+    raw = os.getenv("APP_API_KEYS", "")
+    keys = {k.strip() for k in raw.split(",") if k.strip()}
+    if not keys:
+        # 没配置就临时生成一个，并在启动日志里打印。
+        # 比「不配置就放行」安全：默认是关着的，不是开着的。
+        generated = secrets.token_urlsafe(16)
+        print(f"[鉴权] 未配置 APP_API_KEYS，本次启动临时 key：{generated}")
+        keys = {generated}
+    return keys
+
+
+API_KEYS = load_api_keys()
+
+
+def require_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")):
+    """FastAPI 依赖注入：每个需要鉴权的接口挂上它就行。"""
+    if not x_api_key or not any(secrets.compare_digest(x_api_key, k) for k in API_KEYS):
+        # compare_digest 是恒定时间比较，避免通过响应时间猜 key
+        raise HTTPException(
+            status_code=401,
+            detail="无效的 API Key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+    return x_api_key
+
+
+app = FastAPI(title="客服知识库 Agent", version="0.2.0")
+
+# 启动时构建一次，所有请求复用同一个 Agent
+OFFLINE = not bool(os.getenv("DEEPSEEK_API_KEY"))
+_agent = None if OFFLINE else build_agent(offline=False)
+
+
+class ChatRequest(BaseModel):
+    question: str
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    mode: str
+    message_count: int
+    tool_calls: list[str]
+
+
+@app.get("/health")
+def health():
+    """健康检查：故意不鉴权，部署平台探活要用。"""
+    return {"status": "ok", "mode": "offline" if OFFLINE else MODEL_NAME}
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat(req: ChatRequest, _key: str = Depends(require_key)):
+    if OFFLINE:
+        passages = search_knowledge.invoke({"query": req.question})
+        return ChatResponse(
+            answer=passages,
+            mode="offline(仅检索)",
+            message_count=0,
+            tool_calls=[f"search_knowledge({req.question})"],
+        )
+
+    result = _agent.invoke({"messages": [{"role": "user", "content": req.question}]})
+    messages = result["messages"]
+
+    tool_calls = []
+    for m in messages:
+        for tc in getattr(m, "tool_calls", None) or []:
+            tool_calls.append(f"{tc['name']}({tc['args']})")
+
+    return ChatResponse(
+        answer=messages[-1].content,
+        mode=MODEL_NAME,
+        message_count=len(messages),
+        tool_calls=tool_calls,
+    )
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=8000)

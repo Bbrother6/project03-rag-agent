@@ -59,12 +59,44 @@ AIMessage     | 耳机属于质量问题退货，运费由我们店铺承担…
 ```
 project03_rag_agent/
 ├── agent.py          Agent 主程序（工具定义 + 模型 + 入口）
+├── api.py            FastAPI 服务（HTTP 接口 + API Key 鉴权）
 ├── kb.py             检索层（切块 / 分词 / TF-IDF / 余弦相似度）
+├── hybrid.py         BM25 + 向量 + RRF 混合召回
+├── embedding.py      本地语义向量（fastembed，可选）
+├── eval/             20 条问答评测集 + 对比脚本
 ├── docs/             知识库原文（4 篇，演示用）
 ├── requirements.txt
 ├── .gitignore
 └── README.md
 ```
+
+## 作为 HTTP 服务运行
+
+```powershell
+# 可选：配置允许的 key（逗号分隔多个）
+$env:APP_API_KEYS="my-secret-key"
+
+python api.py
+# 浏览器打开 http://127.0.0.1:8000/docs
+```
+
+接口：
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|---|---|---|---|
+| GET | `/health` | 否 | 健康检查，供监控探活 |
+| POST | `/chat` | **是**（`X-API-Key`） | 问答 |
+
+```powershell
+curl -X POST http://127.0.0.1:8000/chat `
+  -H "Content-Type: application/json" `
+  -H "X-API-Key: my-secret-key" `
+  -d '{"question":"退货运费谁出"}'
+```
+
+未配置 `APP_API_KEYS` 时，启动会自动生成一个临时 key 并打印在日志里——**默认关闭而不是默认放行**，避免部署时忘记加鉴权。
+
+鉴权用 `secrets.compare_digest` 做恒定时间比较，避免通过响应时间猜测 key。
 
 ## 关键设计
 
