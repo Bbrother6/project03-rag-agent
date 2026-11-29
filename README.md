@@ -76,16 +76,19 @@ project03_rag_agent/
 # 可选：配置允许的 key（逗号分隔多个）
 $env:APP_API_KEYS="my-secret-key"
 
+# 可选：每个 key 每分钟最多几次（默认 20）
+$env:RATE_LIMIT_PER_MIN="20"
+
 python api.py
 # 浏览器打开 http://127.0.0.1:8000/docs
 ```
 
 接口：
 
-| 方法 | 路径 | 鉴权 | 说明 |
-|---|---|---|---|
-| GET | `/health` | 否 | 健康检查，供监控探活 |
-| POST | `/chat` | **是**（`X-API-Key`） | 问答 |
+| 方法 | 路径 | 鉴权 | 限流 | 说明 |
+|---|---|---|---|---|
+| GET | `/health` | 否 | 否 | 健康检查，供监控探活 |
+| POST | `/chat` | **是**（`X-API-Key`） | **是**（按 key 计数） | 问答 |
 
 ```powershell
 curl -X POST http://127.0.0.1:8000/chat `
@@ -97,6 +100,10 @@ curl -X POST http://127.0.0.1:8000/chat `
 未配置 `APP_API_KEYS` 时，启动会自动生成一个临时 key 并打印在日志里——**默认关闭而不是默认放行**，避免部署时忘记加鉴权。
 
 鉴权用 `secrets.compare_digest` 做恒定时间比较，避免通过响应时间猜测 key。
+
+**限流**用滑动窗口：每个 key 维护一个时间队列，60 秒内超过 `RATE_LIMIT_PER_MIN` 次就返回 429，并带上 `Retry-After` 告诉客户端多久后重试。
+
+> 注意：这是**单进程内存**限流。如果起多个 worker，每个进程各算各的，实际额度会被放大 N 倍——生产要换成 Redis 存计数。
 
 ## 关键设计
 

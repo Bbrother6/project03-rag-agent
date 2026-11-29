@@ -1,17 +1,20 @@
-"""FastAPI 服务：把 Agent 暴露成 HTTP 接口（带 API Key 鉴权）
+"""FastAPI 服务：把 Agent 暴露成 HTTP 接口（API Key 鉴权 + 限流）
 
 跑法：
     setx APP_API_KEYS "key1,key2"   # 可选，不配会自动生成一个临时 key
+    setx RATE_LIMIT_PER_MIN "20"     # 可选，默认每 key 每分钟 20 次
     python api.py
     浏览器打开 http://127.0.0.1:8000/docs
 
 接口：
     GET  /health   健康检查（公开，方便监控探活）
-    POST /chat     需要请求头 X-API-Key
+    POST /chat     需要请求头 X-API-Key，且受限流
 """
 
 import os
 import secrets
+import time
+from collections import deque
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -48,7 +51,35 @@ def require_key(x_api_key: str | None = Header(default=None, alias="X-API-Key"))
     return x_api_key
 
 
-app = FastAPI(title="客服知识库 Agent", version="0.2.0")
+app = FastAPI(title="客服知识库 Agent", version="0.3.0")
+
+# ---------- 限流：每个 key 每分钟最多 N 次（滑动窗口） ----------
+# 为什么用滑动窗口而不是固定窗口：
+#   固定窗口在窗口边界会有「双倍突发」——第 59 秒打满，第 61 秒又能打满。
+RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MIN", "20"))
+RATE_WINDOW = 60.0
+_hits: dict[str, deque] = {}
+
+
+def rate_limit(key: str = Depends(require_key)):
+    """挂在 /chat 上。依赖链：rate_limit → require_key，先鉴权再限流。"""
+    now = time.time()
+    bucket = _hits.setdefault(key, deque())
+
+    # 滑出窗口的旧请求
+    while bucket and now - bucket[0] > RATE_WINDOW:
+        bucket.popleft()
+
+    if len(bucket) >= RATE_LIMIT:
+        retry = int(RATE_WINDOW - (now - bucket[0])) + 1
+        raise HTTPException(
+            status_code=429,
+            detail=f"请求过于频繁，{retry} 秒后重试",
+            headers={"Retry-After": str(retry)},
+        )
+
+    bucket.append(now)
+    return key
 
 # 启动时构建一次，所有请求复用同一个 Agent
 OFFLINE = not bool(os.getenv("DEEPSEEK_API_KEY"))
@@ -73,7 +104,7 @@ def health():
 
 
 @app.post("/chat", response_model=ChatResponse)
-def chat(req: ChatRequest, _key: str = Depends(require_key)):
+def chat(req: ChatRequest, _key: str = Depends(rate_limit)):
     if OFFLINE:
         passages = search_knowledge.invoke({"query": req.question})
         return ChatResponse(
