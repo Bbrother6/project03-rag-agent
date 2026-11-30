@@ -100,6 +100,13 @@ DEMO_RESPONSES = [
 ]
 
 
+SYSTEM_PROMPT = (
+    "你是客服助手。只依据工具返回的资料回答；资料里没有的，直接说不知道。"
+    "用纯文本回答，不要使用 Markdown 标记（例如 ** 或 #）。"
+    "回答控制在 3 句话以内，必要时再补一两条要点。"
+)
+
+
 # ---------- 组装 Agent ----------
 def build_agent(offline=False):
     if offline:
@@ -113,7 +120,11 @@ def build_agent(offline=False):
             api_key=os.getenv("DEEPSEEK_API_KEY"),
             temperature=0,
         )
-    return create_agent(model, tools=[search_knowledge, calculator])
+    return create_agent(
+        model,
+        tools=[search_knowledge, calculator],
+        system_prompt=SYSTEM_PROMPT,
+    )
 
 
 def print_trace(result):
