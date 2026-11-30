@@ -61,8 +61,13 @@ RATE_WINDOW = 60.0
 _hits: dict[str, deque] = {}
 
 
-def rate_limit(key: str = Depends(require_key)):
-    """挂在 /chat 上。依赖链：rate_limit → require_key，先鉴权再限流。"""
+def check_rate_limit(key: str) -> None:
+    """在接口函数体里调用，而不是做成依赖。
+
+    为什么：做成 Depends 时，限流会在请求体校验「之前」执行——
+    结果是参数写错的请求（422）也消耗额度。
+    放进函数体后，执行顺序变成「鉴权 → 校验 → 限流」，只有合法请求才计数。
+    """
     now = time.time()
     bucket = _hits.setdefault(key, deque())
 
@@ -79,7 +84,6 @@ def rate_limit(key: str = Depends(require_key)):
         )
 
     bucket.append(now)
-    return key
 
 # 启动时构建一次，所有请求复用同一个 Agent
 OFFLINE = not bool(os.getenv("DEEPSEEK_API_KEY"))
@@ -104,7 +108,9 @@ def health():
 
 
 @app.post("/chat", response_model=ChatResponse)
-def chat(req: ChatRequest, _key: str = Depends(rate_limit)):
+def chat(req: ChatRequest, _key: str = Depends(require_key)):
+    check_rate_limit(_key)
+
     if OFFLINE:
         passages = search_knowledge.invoke({"query": req.question})
         return ChatResponse(
