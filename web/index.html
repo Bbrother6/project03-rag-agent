@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>客服知识库 Agent</title>
+<style>
+  body { font-family: system-ui, "Microsoft YaHei", sans-serif; max-width: 760px;
+         margin: 40px auto; padding: 0 16px; background: #f7f8fa; color: #222; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .sub { color: #888; font-size: 13px; margin-bottom: 20px; }
+  .row { display: flex; gap: 8px; margin-bottom: 10px; }
+  input { flex: 1; padding: 10px 12px; border: 1px solid #d5d8de; border-radius: 8px;
+          font-size: 14px; outline: none; }
+  input:focus { border-color: #4c7dff; }
+  button { padding: 10px 18px; border: 0; border-radius: 8px; background: #4c7dff;
+           color: #fff; font-size: 14px; cursor: pointer; }
+  button:disabled { background: #b9c6e8; cursor: not-allowed; }
+  #chat { background: #fff; border: 1px solid #e6e8ec; border-radius: 12px;
+          padding: 16px; min-height: 260px; }
+  .msg { margin-bottom: 14px; line-height: 1.7; font-size: 15px; }
+  .who { font-weight: 600; margin-right: 6px; }
+  .user .who { color: #4c7dff; }
+  .bot .who { color: #12a150; }
+  .meta { color: #999; font-size: 12px; margin-top: 6px; }
+  .caret { display: inline-block; width: 8px; background: #12a150; animation: blink 1s step-end infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+</style>
+</head>
+<body>
+  <h1>客服知识库 Agent</h1>
+  <div class="sub">先填 API Key（服务端 APP_API_KEYS 里配的那个），再提问。回答会一段段蹦出来。</div>
+
+  <div class="row"><input id="key" placeholder="X-API-Key，例如 my-secret-key"></div>
+  <div id="chat"></div>
+  <div class="row" style="margin-top:12px">
+    <input id="q" placeholder="例如：退款多久到账" autocomplete="off">
+    <button id="send">发送</button>
+  </div>
+
+<script>
+const chat = document.getElementById('chat');
+const keyEl = document.getElementById('key');
+const qEl = document.getElementById('q');
+const btn = document.getElementById('send');
+let sessionId = null;
+
+function addMsg(role, text) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + role;
+  div.innerHTML = `<span class="who">${role === 'user' ? '你' : 'Agent'}</span><span class="body"></span>`;
+  div.querySelector('.body').textContent = text;
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+  return div;
+}
+
+async function ask() {
+  const question = qEl.value.trim();
+  const key = keyEl.value.trim();
+  if (!question) return;
+  if (!key) { alert('先填 API Key'); return; }
+
+  addMsg('user', question);
+  qEl.value = '';
+  btn.disabled = true;
+
+  const botDiv = addMsg('bot', '');
+  const bodyEl = botDiv.querySelector('.body');
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  botDiv.appendChild(meta);
+
+  const t0 = performance.now();
+  let firstTokenAt = null;
+
+  try {
+    const resp = await fetch('/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
+      body: JSON.stringify({ question, session_id: sessionId })
+    });
+
+    if (!resp.ok) {
+      bodyEl.textContent = `请求失败（HTTP ${resp.status}）：` + await resp.text();
+      btn.disabled = false;
+      return;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+
+      for (const part of parts) {
+        const line = part.trim();
+        if (!line.startsWith('data: ')) continue;
+        const ev = JSON.parse(line.slice(6));
+
+        if (ev.type === 'start') {
+          sessionId = ev.session_id;
+        } else if (ev.type === 'token') {
+          if (firstTokenAt === null) {
+            firstTokenAt = performance.now();
+            meta.textContent = `首个字 ${((firstTokenAt - t0) / 1000).toFixed(2)}s`;
+          }
+          bodyEl.textContent += ev.content;
+          chat.scrollTop = chat.scrollHeight;
+        } else if (ev.type === 'done') {
+          const total = ((performance.now() - t0) / 1000).toFixed(2);
+          meta.textContent = `首个字 ${((firstTokenAt - t0) / 1000).toFixed(2)}s · 总耗时 ${total}s · 轮次 ${ev.turn}`;
+        } else if (ev.type === 'error') {
+          bodyEl.textContent += `\n[错误] ${ev.message}`;
+        }
+      }
+    }
+  } catch (e) {
+    bodyEl.textContent = '出错：' + e;
+  } finally {
+    btn.disabled = false;
+    qEl.focus();
+  }
+}
+
+btn.addEventListener('click', ask);
+qEl.addEventListener('keydown', e => { if (e.key === 'Enter') ask(); });
+</script>
+</body>
+</html>

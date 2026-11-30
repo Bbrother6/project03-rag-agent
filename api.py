@@ -17,12 +17,15 @@ import os
 import secrets
 import time
 from collections import deque
+from pathlib import Path
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from langchain_core.messages import AIMessageChunk, HumanMessage
 from pydantic import BaseModel
+
+WEB_DIR = Path(__file__).parent / "web"
 
 from agent import MODEL_NAME, build_agent, search_knowledge
 
@@ -122,6 +125,12 @@ class ChatResponse(BaseModel):
     mode: str
     message_count: int
     tool_calls: list[str]
+
+
+@app.get("/")
+def index():
+    """极简聊天页：直接用浏览器打开就能看到流式效果。"""
+    return FileResponse(WEB_DIR / "index.html", media_type="text/html")
 
 
 @app.get("/health")
