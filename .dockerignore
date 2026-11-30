@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.git/
+.gitignore
+.env
+.venv/
+venv/
+.idea/
+.vscode/
+eval/
+verify.ps1
+README.md

@@ -59,16 +59,38 @@ AIMessage     | 耳机属于质量问题退货，运费由我们店铺承担…
 ```
 project03_rag_agent/
 ├── agent.py          Agent 主程序（工具定义 + 模型 + 入口）
-├── api.py            FastAPI 服务（HTTP 接口 + API Key 鉴权）
+├── api.py            FastAPI 服务（接口 + 鉴权 + 限流 + 多轮 + 流式）
 ├── kb.py             检索层（切块 / 分词 / TF-IDF / 余弦相似度）
 ├── hybrid.py         BM25 + 向量 + RRF 混合召回
 ├── embedding.py      本地语义向量（fastembed，可选）
+├── web/index.html    极简聊天页（浏览器里看流式效果）
 ├── eval/             20 条问答评测集 + 对比脚本
 ├── docs/             知识库原文（4 篇，演示用）
+├── verify.ps1        一键验收脚本
+├── Dockerfile        容器镜像
 ├── requirements.txt
-├── .gitignore
 └── README.md
 ```
+
+## 容器化部署
+
+```powershell
+docker build -t kb-agent .
+docker run -p 8000:8000 `
+  -e DEEPSEEK_API_KEY=sk-xxx `
+  -e APP_API_KEYS=my-secret-key `
+  kb-agent
+```
+
+几个关键点：
+
+| 做法 | 原因 |
+|---|---|
+| 先 `COPY requirements.txt` 再 `COPY .` | 改代码不触发重装依赖，利用镜像层缓存 |
+| 构建时预下载 bge 模型 | 否则第一个请求现场下载，用户等半分钟 |
+| `--host 0.0.0.0` | 容器内监听 127.0.0.1 时，宿主机访问不到 |
+| 不加 `--reload` | 生产不需要热重载，还更省内存 |
+| `.dockerignore` 排掉 eval/、`.git/`、`.env` | 镜像更小，也不会把密钥打进去 |
 
 ## 作为 HTTP 服务运行
 
