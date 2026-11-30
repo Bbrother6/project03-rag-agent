@@ -88,7 +88,45 @@ python api.py
 | 方法 | 路径 | 鉴权 | 限流 | 说明 |
 |---|---|---|---|---|
 | GET | `/health` | 否 | 否 | 健康检查，供监控探活 |
-| POST | `/chat` | **是**（`X-API-Key`） | **是**（按 key 计数） | 问答 |
+| POST | `/chat` | **是**（`X-API-Key`） | **是**（按 key 计数） | 一次性返回完整回答 |
+| POST | `/chat/stream` | **是** | **是** | 流式返回（SSE） |
+
+### 流式输出
+
+```powershell
+curl -N -X POST http://127.0.0.1:8000/chat/stream `
+  -H "Content-Type: application/json" -H "X-API-Key: my-secret-key" `
+  -d '{"question":"退款多久到账"}'
+```
+
+返回 `text/event-stream`，每条事件形如：
+
+```
+data: {"type":"start","session_id":"hGZbTVvlCmg"}
+
+data: {"type":"token","content":"退款"}
+
+data: {"type":"token","content":"会"}
+
+data: {"type":"done","session_id":"hGZbTVvlCmg","turn":1,"message_count":4,"tool_calls":["search_knowledge(...)"]}
+```
+
+实测时间线（含一次工具调用）：
+
+```
+0.03s  连接建立
+1.75s  第一个 token（这段时间在调工具 + 等模型首字）
+1.75s~ 逐段吐字，共 38 段
+2.03s  done
+```
+
+**首字节很快，但首个 token 要等工具执行完**——这是 Agent 相比纯对话特有的延迟来源。
+
+实现要点：
+
+- `stream_mode=["messages", "values"]`：`messages` 逐 token 流出，`values` 拿每步完整状态（用来存会话历史）
+- 只转发 `AIMessageChunk`：工具结果也会走 `messages` 通道，不过滤会把检索原文当成回答吐出去
+- 响应头加 `X-Accel-Buffering: no`：否则 nginx 会缓冲，流式退化成一次性返回
 
 ```powershell
 curl -X POST http://127.0.0.1:8000/chat `

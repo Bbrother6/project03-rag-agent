@@ -1,4 +1,4 @@
-"""FastAPI 服务：把 Agent 暴露成 HTTP 接口（API Key 鉴权 + 限流）
+"""FastAPI 服务：把 Agent 暴露成 HTTP 接口（鉴权 + 限流 + 多轮 + 流式）
 
 跑法：
     setx APP_API_KEYS "key1,key2"   # 可选，不配会自动生成一个临时 key
@@ -7,10 +7,12 @@
     浏览器打开 http://127.0.0.1:8000/docs
 
 接口：
-    GET  /health   健康检查（公开，方便监控探活）
-    POST /chat     需要请求头 X-API-Key，且受限流；支持多轮（传 session_id 续聊）
+    GET  /health        健康检查（公开，方便监控探活）
+    POST /chat          一次性返回完整回答；支持多轮（传 session_id 续聊）
+    POST /chat/stream   流式返回（SSE），字一个个蹦
 """
 
+import json
 import os
 import secrets
 import time
@@ -18,7 +20,8 @@ from collections import deque
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
-from langchain_core.messages import HumanMessage
+from fastapi.responses import StreamingResponse
+from langchain_core.messages import AIMessageChunk, HumanMessage
 from pydantic import BaseModel
 
 from agent import MODEL_NAME, build_agent, search_knowledge
@@ -192,6 +195,94 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
         mode=MODEL_NAME,
         message_count=len(messages),
         tool_calls=tool_calls,
+    )
+
+
+def sse(payload: dict) -> str:
+    """SSE 协议：每条消息以 'data: ' 开头，用两个换行结束。"""
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@app.post("/chat/stream")
+async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
+    """流式问答：模型每生成一小段，就立刻推给客户端。
+
+    事件类型：
+        start  {session_id}
+        token  {content}      正文片段，客户端拼接显示
+        done   {session_id, turn, message_count, tool_calls}
+        error  {message}
+    """
+    check_rate_limit(_key)
+    sid = req.session_id or secrets.token_urlsafe(8)
+
+    if OFFLINE:
+        async def gen_offline():
+            passages = search_knowledge.invoke({"query": req.question})
+            yield sse({"type": "start", "session_id": sid})
+            yield sse({"type": "token", "content": passages})
+            yield sse({"type": "done", "session_id": sid, "turn": 1,
+                       "message_count": 0, "tool_calls": []})
+
+        return StreamingResponse(gen_offline(), media_type="text/event-stream")
+
+    history = trim_history(list(_sessions.get(sid, [])))
+    payload = history + [HumanMessage(content=req.question)]
+
+    async def gen():
+        yield sse({"type": "start", "session_id": sid})
+        final_state = None
+
+        try:
+            # 两种模式一起用：
+            #   messages —— 逐 token 流出，用来推给前端
+            #   values   —— 每步的完整状态，最后一份就是带工具消息的完整历史
+            async for mode, data in _agent.astream(
+                {"messages": payload}, stream_mode=["messages", "values"]
+            ):
+                if mode == "messages":
+                    chunk, _meta = data
+                    # 只转发模型正文；工具结果也会走这个通道，要过滤掉
+                    if isinstance(chunk, AIMessageChunk) and chunk.content:
+                        yield sse({"type": "token", "content": chunk.content})
+                else:
+                    final_state = data
+        except Exception as exc:
+            name = type(exc).__name__
+            print(f"[上游错误] 流式 {name}: {exc}")
+            yield sse({"type": "error", "message": f"上游调用失败（{name}）"})
+            return
+
+        if final_state is None:
+            yield sse({"type": "error", "message": "没有拿到模型输出"})
+            return
+
+        messages = final_state["messages"]
+        _sessions[sid] = trim_history(messages)
+
+        tool_calls = []
+        for m in messages:
+            for tc in getattr(m, "tool_calls", None) or []:
+                tool_calls.append(f"{tc['name']}({tc['args']})")
+
+        turn = sum(1 for m in messages if type(m).__name__ == "HumanMessage")
+
+        yield sse({
+            "type": "done",
+            "session_id": sid,
+            "turn": turn,
+            "message_count": len(messages),
+            "tool_calls": tool_calls,
+        })
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",   # 让 nginx 不缓冲，否则流式会变成一次性
+        },
     )
 
 
