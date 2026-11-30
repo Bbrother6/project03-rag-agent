@@ -114,7 +114,23 @@ def chat(req: ChatRequest, _key: str = Depends(rate_limit)):
             tool_calls=[f"search_knowledge({req.question})"],
         )
 
-    result = _agent.invoke({"messages": [{"role": "user", "content": req.question}]})
+    try:
+        result = _agent.invoke({"messages": [{"role": "user", "content": req.question}]})
+    except Exception as exc:
+        # 上游（模型厂商）出错，不能让调用方看到 500。
+        # 502 = Bad Gateway：我这一层没问题，是我背后的服务出问题了。
+        name = type(exc).__name__
+        print(f"[上游错误] {name}: {exc}")
+
+        if "Authentication" in name or "PermissionDenied" in name:
+            raise HTTPException(
+                status_code=502,
+                detail="上游模型认证失败，请检查服务端的 DEEPSEEK_API_KEY 是否有效",
+            )
+        if "RateLimit" in name:
+            raise HTTPException(status_code=503, detail="上游模型限流，请稍后重试")
+        raise HTTPException(status_code=502, detail=f"上游模型调用失败（{name}）")
+
     messages = result["messages"]
 
     tool_calls = []
