@@ -20,8 +20,8 @@ import embedding
 from kb import build_index, load_docs, split_chunks, tokenize
 from hybrid import hybrid_search
 
-BASE_URL = "https://api.deepseek.com"
-MODEL_NAME = "deepseek-chat"
+BASE_URL = os.getenv("MODEL_BASE_URL", "https://api.deepseek.com")
+MODEL_NAME = os.getenv("MODEL_NAME", "deepseek-chat")
 TOP_K = 3
 
 # 拒答阈值。两种向量算法分数尺度不同，不能共用一个值：

@@ -152,11 +152,19 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
     try:
         result = _agent.invoke({"messages": payload})
     except Exception as exc:
-        # 上游（模型厂商）出错，不能让调用方看到 500。
-        # 502 = Bad Gateway：我这一层没问题，是我背后的服务出问题了。
         name = type(exc).__name__
+        text = f"{name} {exc}".lower()
         print(f"[上游错误] {name}: {exc}")
 
+        # 注意：LangChain 会把 OpenAI 的异常再包一层，类名可能是
+        # OpenAIInvalidRequestError / OpenAIBadRequestError，所以连消息一起匹配。
+        if any(k in text for k in ("badrequest", "invalidrequest", "not found", "does not exist")):
+            # 上游说「请求结构不对 / 模型名不存在」——通常是我们自己拼错了，
+            # 责任在本服务 → 500（我的 bug），不是 502（上游的锅）。
+            raise HTTPException(
+                status_code=500,
+                detail="服务端内部错误：上游拒绝了请求结构，请检查消息构造或模型名",
+            )
         if "Authentication" in name or "PermissionDenied" in name:
             raise HTTPException(
                 status_code=502,
