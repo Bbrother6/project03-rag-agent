@@ -122,6 +122,18 @@ curl -X POST http://127.0.0.1:8000/chat `
 
 > 注意：这是**单进程内存**限流。如果起多个 worker，每个进程各算各的，实际额度会被放大 N 倍——生产要换成 Redis 存计数。
 
+## 一键验收
+
+```powershell
+powershell -ExecutionPolicy Bypass -File verify.ps1
+```
+
+依次检查 6 组、共 12 项：环境变量 → 模块导入 → 检索评测 → 问答（库内/库外）→ HTTP 接口（健康/鉴权/校验/限流）→ git 状态，最后打印通过数。
+
+脚本会自动选一个空闲端口起服务，测完自动关掉，不会和 8000 端口冲突。
+
+> Windows PowerShell 5.1 读 `.ps1` 时按 ANSI 解码，所以脚本必须存成 **UTF-8 with BOM**，否则中文注释会导致语法错误。
+
 ## 关键设计
 
 | 设计 | 原因 |
