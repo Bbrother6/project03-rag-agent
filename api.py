@@ -242,6 +242,8 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
         yield sse({"type": "start", "session_id": sid})
         final_state = None
 
+        tool_seen = 0
+
         try:
             # 两种模式一起用：
             #   messages —— 逐 token 流出，用来推给前端
@@ -256,6 +258,16 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
                         yield sse({"type": "token", "content": chunk.content})
                 else:
                     final_state = data
+                    msgs = data.get("messages", [])
+                    tools = [m for m in msgs if type(m).__name__ == "ToolMessage"]
+                    # 工具一执行完就推一条事件，前端能实时显示「正在查什么」
+                    while tool_seen < len(tools):
+                        t = tools[tool_seen]
+                        tool_seen += 1
+                        yield sse({
+                            "type": "tool",
+                            "content": str(t.content).replace("\n", " ")[:90],
+                        })
         except Exception as exc:
             name = type(exc).__name__
             print(f"[上游错误] 流式 {name}: {exc}")
