@@ -22,7 +22,7 @@ from pathlib import Path
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
-from langchain_core.messages import AIMessageChunk, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from pydantic import BaseModel
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -262,7 +262,9 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
         final_state = None
         token = CURRENT_SESSION.set(sid)
 
-        tool_seen = 0
+        # 只推「这一轮新产生的」工具结果。
+        # 历史里已经有的 ToolMessage 不能再推一遍，否则前端会看到上一轮的工具卡片。
+        tool_seen = sum(1 for m in payload if type(m).__name__ == "ToolMessage")
 
         try:
             # 两种模式一起用：
@@ -347,11 +349,28 @@ def confirm(req: ConfirmRequest, _key: str = Depends(require_key)):
 
     if not req.confirm:
         dropped = PENDING_ACTIONS.pop(req.session_id, None)
+        # 让会话历史知道「这次提议被撤回了」，否则模型下一轮还以为待确认
+        _sessions.setdefault(req.session_id, []).append(
+            AIMessage(content="用户取消了这次工单提交，未做任何改动。")
+        )
         return {"status": "cancelled", "dropped": dropped}
 
     record = execute_pending(req.session_id)
     if not record:
         raise HTTPException(status_code=404, detail="没有待确认的操作")
+
+    # 关键：把「已提交」写回会话历史。
+    # 不写的话，历史里还留着「待确认」的工具结果，
+    # 下一轮模型会继续说「仍是待确认状态」——自相矛盾。
+    # 措辞要明确否掉旧状态，否则模型更相信工具返回的那句「尚未提交」。
+    _sessions.setdefault(req.session_id, []).append(
+        AIMessage(
+            content=(
+                f"【系统通知】用户已确认，工单 {record['ticket_id']} 已正式提交成功。"
+                "此前那条「待确认 / 尚未提交」的状态已失效，不要再让用户确认。"
+            )
+        )
+    )
     return {"status": "created", "ticket": record}
 
 
