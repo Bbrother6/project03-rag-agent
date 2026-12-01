@@ -17,6 +17,7 @@ from hybrid import (  # noqa: E402
     THRESHOLD_EMB,
     bm25_rank,
     hybrid_search,
+    multi_query_search,
     rrf_fuse_weighted,
     vector_rank,
 )
@@ -39,6 +40,11 @@ def ranking(mode, question, chunks, idf):
     if mode == "hybrid+rr":
         hits, _ = hybrid_search(question, chunks, idf, top_k=TOP_K, candidate_k=CANDIDATE_K,
                                 use_rerank=True)
+        idx_by_id = {id(c): i for i, c in enumerate(chunks)}
+        return [idx_by_id[id(c)] for _, c in hits]
+
+    if mode == "multi":
+        hits, _ = multi_query_search(question, chunks, idf, top_k=TOP_K, candidate_k=CANDIDATE_K)
         idx_by_id = {id(c): i for i, c in enumerate(chunks)}
         return [idx_by_id[id(c)] for _, c in hits]
 
@@ -79,7 +85,7 @@ def main():
     cases = json.loads(path.read_text(encoding="utf-8"))
     print(f"题目文件：{path.name}　共 {len(cases)} 条\n")
 
-    for mode in ("tfidf", "bm25", "vector", "hybrid", "hybrid+rr"):
+    for mode in ("tfidf", "bm25", "vector", "hybrid", "hybrid+rr", "multi"):
         buckets = evaluate(mode, cases, chunks, idf)
         print(f"【{mode}】")
         for name, b in buckets.items():

@@ -138,6 +138,19 @@ def rrf_fuse_weighted(ranked_lists, weights, k=RRF_K):
     return sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
 
 
+def _finish(query, chunks, fused, top_k, candidate_k, use_rerank, max_possible):
+    """把融合结果变成 hits：可选精排 + 归一化分数。"""
+    fused_score = {idx: score / max_possible for idx, score in fused}
+
+    if use_rerank and embedding.available() and rerank.available() and len(fused) > top_k:
+        candidates = [chunks[idx] for idx, _ in fused[:candidate_k]]
+        reranked = rerank.rerank(query, candidates, top_k=top_k)
+        by_text = {chunks[idx]["text"]: fused_score[idx] for idx, _ in fused[:candidate_k]}
+        return [(by_text.get(c["text"], 0.0), c) for _, c in reranked]
+
+    return [(fused_score[idx], chunks[idx]) for idx, _ in fused[:top_k]]
+
+
 def hybrid_search(query, chunks, idf, top_k=3, candidate_k=10, use_rerank=None):
     """返回 (hits, best_similarity)。
 
@@ -159,15 +172,44 @@ def hybrid_search(query, chunks, idf, top_k=3, candidate_k=10, use_rerank=None):
 
     # 归一化：两路都排第 1 时 = 1.0
     max_possible = sum(RRF_WEIGHTS) * (1.0 / (RRF_K + 1))
-    fused_score = {idx: score / max_possible for idx, score in fused}
-
-    # 精排：先取 candidate_k 条候选，用 cross-encoder 逐对打分再排序
-    if use_rerank and embedding.available() and rerank.available() and len(fused) > top_k:
-        candidates = [chunks[idx] for idx, _ in fused[:candidate_k]]
-        reranked = rerank.rerank(query, candidates, top_k=top_k)
-        by_text = {chunks[idx]["text"]: fused_score[idx] for idx, _ in fused[:candidate_k]}
-        hits = [(by_text.get(c["text"], 0.0), c) for _, c in reranked]
-    else:
-        hits = [(fused_score[idx], chunks[idx]) for idx, _ in fused[:top_k]]
+    hits = _finish(query, chunks, fused, top_k, candidate_k, use_rerank, max_possible)
 
     return hits, max(vec_scores) if vec_scores else 0.0
+
+
+def multi_query_search(query, chunks, idf, top_k=3, candidate_k=10, use_rerank=None,
+                       n_variants=3):
+    """多查询改写后融合检索。
+
+    先把问题扩成多个说法，每个说法各跑一次两路召回，
+    再把所有排名用加权 RRF 合起来——覆盖的词面更广，改写题更容易命中。
+
+    代价是多一次模型调用（扩写），且召回次数翻倍。
+    """
+    import query_expand
+
+    if use_rerank is None:
+        use_rerank = os.getenv("ENABLE_RERANK", "1") == "1"
+
+    queries = query_expand.expand(query, limit=n_variants)
+
+    bm_lists, vec_lists = [], []
+    best = 0.0
+    for q in queries:
+        b, _ = bm25_rank(q, chunks)
+        v, vs = vector_rank(q, chunks, idf)
+        bm_lists.append(b[:candidate_k])
+        vec_lists.append(v[:candidate_k])
+        if vs:
+            best = max(best, max(vs))
+
+    # 每个查询权重均分，保证「多查询」不会把总权重放大
+    lists = bm_lists + vec_lists
+    weights = ([RRF_WEIGHTS[0] / len(bm_lists)] * len(bm_lists)
+               + [RRF_WEIGHTS[1] / len(vec_lists)] * len(vec_lists))
+
+    fused = rrf_fuse_weighted(lists, weights)
+    max_possible = sum(weights) * (1.0 / (RRF_K + 1))
+    hits = _finish(query, chunks, fused, top_k, candidate_k, use_rerank, max_possible)
+
+    return hits, best
