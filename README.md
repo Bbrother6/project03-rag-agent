@@ -58,19 +58,33 @@ AIMessage     | 耳机属于质量问题退货，运费由我们店铺承担…
 
 ```
 project03_rag_agent/
-├── agent.py          Agent 主程序（工具定义 + 模型 + 入口）
-├── api.py            FastAPI 服务（接口 + 鉴权 + 限流 + 多轮 + 流式）
+├── agent.py          Agent 主程序（工具 / 模型 / 写操作登记）
+├── api.py            FastAPI 服务（接口 + 鉴权 + 限流 + 多轮 + 流式 + 确认）
+├── settings.py       统一加载 .env
 ├── kb.py             检索层（切块 / 分词 / TF-IDF / 余弦相似度）
-├── hybrid.py         BM25 + 向量 + RRF 混合召回
-├── embedding.py      本地语义向量（fastembed，可选）
-├── web/index.html    极简聊天页（浏览器里看流式效果）
-├── eval/             20 条问答评测集 + 对比脚本
+├── hybrid.py         BM25 + 向量 + RRF 混合召回 + 精排调度
+├── embedding.py      本地语义向量（fastembed）
+├── rerank.py         cross-encoder 精排
+├── web/index.html    聊天页（流式 + 来源 + 确认按钮）
+├── tests/            9 个单元测试
+├── eval/             50 条评测集（原词/改写/边界）+ 对比脚本
 ├── docs/             知识库原文（4 篇，演示用）
-├── verify.ps1        一键验收脚本
+├── verify.ps1        一键验收（7 组 15 项）
+├── run_prod.ps1      生产启动（0.0.0.0 + 日志文件）
 ├── Dockerfile        容器镜像
-├── requirements.txt
-└── README.md
+├── DEPLOY.md         部署说明
+└── requirements.txt
 ```
+
+## 快速开始（三分钟）
+
+```powershell
+Copy-Item .env.example .env      # 填入 DEEPSEEK_API_KEY 和 APP_API_KEYS
+pip install -r requirements.txt
+python api.py                    # 打开 http://127.0.0.1:8000
+```
+
+完整部署方式（本机 / Docker / 云平台）见 [DEPLOY.md](DEPLOY.md)。
 
 ## 容器化部署
 

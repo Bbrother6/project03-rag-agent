@@ -19,6 +19,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+import settings  # noqa: F401  必须先加载 .env，再读环境变量
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
