@@ -1,0 +1,100 @@
+"""核心逻辑回归测试：把踩过的坑固化成断言
+
+跑法：
+    python -m pytest -q
+"""
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT))
+
+# 避免 import api 时生成随机临时 key，干扰输出
+os.environ.setdefault("APP_API_KEYS", "test-key")
+
+import api  # noqa: E402
+from agent import search_knowledge  # noqa: E402
+
+
+# ============================================================
+# 坑 1：历史截断不能以 ToolMessage 开头
+# 否则 tool_call_id 找不到配对的 tool_calls，接口直接 400
+# ============================================================
+def test_trim_history_never_starts_with_tool():
+    msgs = [
+        HumanMessage("第一问"),
+        AIMessage(content="", tool_calls=[{"name": "search_knowledge", "args": {}, "id": "c1"}]),
+        ToolMessage(content="检索结果", tool_call_id="c1"),
+        AIMessage("第一答"),
+        HumanMessage("第二问"),
+        AIMessage("第二答"),
+    ]
+
+    trimmed = api.trim_history(msgs, limit=4)
+
+    assert trimmed, "截断后不能为空"
+    assert trimmed[0].type == "human", f"首条应为用户消息，实际是 {trimmed[0].type}"
+    assert len(trimmed) <= 4
+
+
+def test_trim_history_keeps_short_list_untouched():
+    msgs = [HumanMessage("问"), AIMessage("答")]
+    assert api.trim_history(msgs, limit=20) == msgs
+
+
+# ============================================================
+# 坑 2：库内问题必须召回到答案
+# ============================================================
+def test_in_scope_question_returns_answer():
+    out = search_knowledge.invoke({"query": "金卡会员打几折"})
+    assert "9 折" in out
+    assert "没有找到" not in out
+
+
+# ============================================================
+# 坑 3：库外问题必须拒答，不能硬凑
+# ============================================================
+@pytest.mark.parametrize("question", ["你们公司的老板是谁", "帮我写一首关于春天的诗"])
+def test_out_of_scope_is_refused(question):
+    out = search_knowledge.invoke({"query": question})
+    assert "没有找到" in out
+
+
+# ============================================================
+# 坑 4：限流到点必须 429，且不同 key 互不影响
+# ============================================================
+def test_rate_limit_blocks_after_limit():
+    api._hits.clear()
+    original = api.RATE_LIMIT
+    api.RATE_LIMIT = 2
+    try:
+        api.check_rate_limit("key-a")
+        api.check_rate_limit("key-a")
+        with pytest.raises(HTTPException) as exc:
+            api.check_rate_limit("key-a")
+        assert exc.value.status_code == 429
+        assert "Retry-After" in (exc.value.headers or {})
+    finally:
+        api.RATE_LIMIT = original
+        api._hits.clear()
+
+
+def test_rate_limit_is_per_key():
+    api._hits.clear()
+    original = api.RATE_LIMIT
+    api.RATE_LIMIT = 1
+    try:
+        api.check_rate_limit("key-a")
+        # 另一个 key 不该受影响
+        api.check_rate_limit("key-b")
+        with pytest.raises(HTTPException):
+            api.check_rate_limit("key-a")
+    finally:
+        api.RATE_LIMIT = original
+        api._hits.clear()

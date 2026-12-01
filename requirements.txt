@@ -3,3 +3,6 @@ langchain-openai>=1.8
 
 # 可选：装了才有语义检索，没装会自动退回 TF-IDF
 fastembed>=0.9
+
+# 开发依赖（跑测试用）
+pytest>=8
