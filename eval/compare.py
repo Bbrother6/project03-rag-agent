@@ -36,6 +36,12 @@ def ranking(mode, question, chunks, idf):
         order, _ = vector_rank(question, chunks, idf, use_embedding=True)
         return order[:TOP_K]
 
+    if mode == "hybrid+rr":
+        hits, _ = hybrid_search(question, chunks, idf, top_k=TOP_K, candidate_k=CANDIDATE_K,
+                                use_rerank=True)
+        idx_by_id = {id(c): i for i, c in enumerate(chunks)}
+        return [idx_by_id[id(c)] for _, c in hits]
+
     bm, _ = bm25_rank(question, chunks)
     vec, _ = vector_rank(question, chunks, idf, use_embedding=True)
     fused = rrf_fuse_weighted([bm[:CANDIDATE_K], vec[:CANDIDATE_K]], RRF_WEIGHTS)
@@ -73,7 +79,7 @@ def main():
     cases = json.loads(path.read_text(encoding="utf-8"))
     print(f"题目文件：{path.name}　共 {len(cases)} 条\n")
 
-    for mode in ("tfidf", "bm25", "vector", "hybrid"):
+    for mode in ("tfidf", "bm25", "vector", "hybrid", "hybrid+rr"):
         buckets = evaluate(mode, cases, chunks, idf)
         print(f"【{mode}】")
         for name, b in buckets.items():

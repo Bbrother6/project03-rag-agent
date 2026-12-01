@@ -12,9 +12,11 @@ RRF（Reciprocal Rank Fusion）：
 """
 
 import math
+import os
 from collections import Counter
 
 import embedding
+import rerank
 from kb import cosine, tokenize
 
 RRF_K = 60
@@ -136,12 +138,17 @@ def rrf_fuse_weighted(ranked_lists, weights, k=RRF_K):
     return sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
 
 
-def hybrid_search(query, chunks, idf, top_k=3, candidate_k=10):
+def hybrid_search(query, chunks, idf, top_k=3, candidate_k=10, use_rerank=None):
     """返回 (hits, best_similarity)。
 
-    hits: [(归一化分数, chunk), ...]
+    hits: [(分数, chunk), ...]　分数是融合分（重排后仍显示融合分，便于对比）
     best_similarity: 向量路的最高余弦，用来判断「到底有没有找到」
+
+    流程：两路召回 → 加权 RRF 融合 → （可选）cross-encoder 精排 → 取 top_k
     """
+    if use_rerank is None:
+        use_rerank = os.getenv("ENABLE_RERANK", "1") == "1"
+
     bm25_order, _ = bm25_rank(query, chunks)
     vec_order, vec_scores = vector_rank(query, chunks, idf)
 
@@ -152,6 +159,15 @@ def hybrid_search(query, chunks, idf, top_k=3, candidate_k=10):
 
     # 归一化：两路都排第 1 时 = 1.0
     max_possible = sum(RRF_WEIGHTS) * (1.0 / (RRF_K + 1))
-    hits = [(score / max_possible, chunks[idx]) for idx, score in fused[:top_k]]
+    fused_score = {idx: score / max_possible for idx, score in fused}
+
+    # 精排：先取 candidate_k 条候选，用 cross-encoder 逐对打分再排序
+    if use_rerank and embedding.available() and rerank.available() and len(fused) > top_k:
+        candidates = [chunks[idx] for idx, _ in fused[:candidate_k]]
+        reranked = rerank.rerank(query, candidates, top_k=top_k)
+        by_text = {chunks[idx]["text"]: fused_score[idx] for idx, _ in fused[:candidate_k]}
+        hits = [(by_text.get(c["text"], 0.0), c) for _, c in reranked]
+    else:
+        hits = [(fused_score[idx], chunks[idx]) for idx, _ in fused[:top_k]]
 
     return hits, max(vec_scores) if vec_scores else 0.0

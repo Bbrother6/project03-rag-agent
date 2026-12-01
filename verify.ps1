@@ -45,7 +45,7 @@ $evalLines = & python eval\compare.py eval\questions_v2.json 2>&1
 $eval = $evalLines -join "`n"
 $evalLines | Select-String -Pattern "【hybrid】|原词|改写|【拒答】" | ForEach-Object { Write-Host ("  " + $_.Line) }
 if ($eval -match "原词\s+top1 30/30 100%") { Ok "原词题 top1 100%" } else { No "原词题未达标" }
-if ($eval -match "改写\s+top1\s+9/12\s+75%") { Ok "改写题 top1 75%（已知短板）" } else { Write-Host "  [WARN] 改写题结果与预期不同" -ForegroundColor Yellow }
+if ($eval -match "改写\s+top1\s+11/12\s+92%") { Ok "改写题 top1 92%（rerank 生效）" } else { Write-Host "  [WARN] 改写题结果与预期不同" -ForegroundColor Yellow }
 if ($eval -match "【拒答】7/8") { Ok "库外拒答 7/8" } else { Write-Host "  [WARN] 拒答结果与预期不同" -ForegroundColor Yellow }
 
 # ---------- 4. 命令行问答 ----------
