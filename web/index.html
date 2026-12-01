@@ -68,6 +68,18 @@
   .row.me .bubble{background:var(--user-bg); color:#fff; border-color:transparent; border-bottom-right-radius:4px}
   .row.bot .bubble{border-bottom-left-radius:4px}
 
+  .confirm{
+    margin-top:10px; padding:10px 12px; border-radius:10px;
+    background:#fffbeb; border:1px solid #fde68a;
+  }
+  .confirm-text{font-size:12.5px; color:#92400e; margin-bottom:8px}
+  .confirm button{
+    font-size:12.5px; padding:6px 12px; border-radius:7px; cursor:pointer;
+    border:1px solid var(--line); background:#fff; margin-right:8px;
+  }
+  .confirm button.yes{background:#12874a; color:#fff; border-color:#12874a}
+  .confirm button:disabled{cursor:default; opacity:.6}
+
   .tool{
     display:inline-block; margin-top:8px; padding:5px 10px; border-radius:8px;
     background:#f4f7ff; border:1px solid #dfe7ff; color:#48557a;
@@ -181,6 +193,60 @@ function addRow(role, text) {
 }
 function scrollDown() { chatEl.scrollTop = chatEl.scrollHeight; }
 
+// ---------- 待确认写操作 ----------
+async function renderConfirm(bubble, sid, pending) {
+  const box = document.createElement('div');
+  box.className = 'confirm';
+
+  const text = document.createElement('div');
+  text.className = 'confirm-text';
+  text.textContent = '待确认：' + (pending.summary || pending.type);
+  box.appendChild(text);
+
+  const yes = document.createElement('button');
+  yes.className = 'yes';
+  yes.textContent = '确认提交';
+
+  const no = document.createElement('button');
+  no.textContent = '取消';
+
+  const finish = (msg) => {
+    yes.disabled = true;
+    no.disabled = true;
+    const r = document.createElement('div');
+    r.className = 'meta';
+    r.textContent = msg;
+    box.appendChild(r);
+    scrollDown();
+  };
+
+  const call = async (ok) => {
+    yes.disabled = true;
+    no.disabled = true;
+    try {
+      const resp = await fetch('/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': keyEl.value.trim() },
+        body: JSON.stringify({ session_id: sid, confirm: ok })
+      });
+      const d = await resp.json();
+      if (!ok) return finish('已取消');
+      if (!resp.ok) return finish('提交失败：' + (d.detail || resp.status));
+      finish('已提交，工单号 ' + d.ticket.ticket_id);
+    } catch (e) {
+      finish('提交失败：' + e);
+    }
+  };
+
+  yes.onclick = () => call(true);
+  no.onclick = () => call(false);
+
+  box.appendChild(yes);
+  box.appendChild(no);
+  bubble.appendChild(box);
+  scrollDown();
+}
+
 // ---------- 发送 ----------
 async function ask(text) {
   if (busy) return;
@@ -256,6 +322,11 @@ async function ask(text) {
           meta.className = 'meta';
           meta.textContent = `首个字 ${first}s · 总耗时 ${total}s · 第 ${ev.turn} 轮`;
           bubble.appendChild(meta);
+
+          // 有待确认的写操作，渲染确认按钮
+          if (ev.pending) {
+            renderConfirm(bubble, ev.session_id, ev.pending);
+          }
         } else if (ev.type === 'error') {
           caret.remove();
           const e = document.createElement('div');

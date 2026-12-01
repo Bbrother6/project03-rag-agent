@@ -7,8 +7,12 @@
 核心思路：把「检索知识库」包成一个工具，由模型自己决定要不要调用。
 """
 
+import json
 import os
 import sys
+import time
+from contextvars import ContextVar
+from pathlib import Path
 
 from langchain.agents import create_agent
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -23,6 +27,15 @@ from hybrid import THRESHOLD_EMB, THRESHOLD_TFIDF, hybrid_search
 BASE_URL = os.getenv("MODEL_BASE_URL", "https://api.deepseek.com")
 MODEL_NAME = os.getenv("MODEL_NAME", "deepseek-chat")
 TOP_K = 3
+
+DATA_DIR = Path(__file__).parent / "data"
+
+# ---------- 写操作：只提议，不执行 ----------
+# 当前请求的会话号。工具函数拿不到请求对象，所以用 contextvar 传递。
+CURRENT_SESSION: ContextVar[str] = ContextVar("session_id", default="")
+
+# {session_id: 待用户确认的动作}
+PENDING_ACTIONS: dict[str, dict] = {}
 
 
 # ---------- 知识库：启动时加载一次 ----------
@@ -67,6 +80,47 @@ def calculator(expr: str) -> str:
         return "算不了"
 
 
+# ---------- 写操作工具：只生成「待确认」，不做任何修改 ----------
+@tool
+def create_ticket(summary: str, order_id: str = "") -> str:
+    """提交客服工单。当用户明确要求转人工、投诉、或问题无法用知识库解决时使用。
+
+    注意：这个工具只会生成一张【待确认】工单，必须由用户在下一次请求里确认后才会真正提交。
+    调用后请提示用户确认。
+    """
+    sid = CURRENT_SESSION.get()
+    PENDING_ACTIONS[sid] = {
+        "type": "create_ticket",
+        "summary": summary,
+        "order_id": order_id,
+    }
+    return (
+        f"已生成待确认工单：{summary}"
+        f"（订单号：{order_id or '未提供'}）。"
+        "尚未提交，请提示用户确认。"
+    )
+
+
+def execute_pending(session_id: str):
+    """用户确认后，真正执行写操作。返回工单记录，没有待确认动作则返回 None。"""
+    action = PENDING_ACTIONS.pop(session_id, None)
+    if not action:
+        return None
+
+    DATA_DIR.mkdir(exist_ok=True)
+    ticket_id = f"T{int(time.time() * 1000) % 10_000_000}"
+    record = {
+        "ticket_id": ticket_id,
+        "type": action["type"],
+        "summary": action["summary"],
+        "order_id": action.get("order_id", ""),
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    with (DATA_DIR / "tickets.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return record
+
+
 # ---------- 离线演示用的「剧本模型」 ----------
 class ScriptedModel(BaseChatModel):
     responses: list
@@ -96,6 +150,8 @@ DEMO_RESPONSES = [
 
 SYSTEM_PROMPT = (
     "你是客服助手。只依据工具返回的资料回答；资料里没有的，直接说不知道。"
+    "涉及提交工单时：先用一句话说明要提交什么，然后直接调用 create_ticket 登记。"
+    "该工具只登记「待确认」，不会真正提交，用户点确认后才生效——所以你可以放心调用。"
     "用纯文本回答，不要使用 Markdown 标记（例如 ** 或 #）。"
     "回答控制在 3 句话以内，必要时再补一两条要点。"
 )
@@ -116,7 +172,7 @@ def build_agent(offline=False):
         )
     return create_agent(
         model,
-        tools=[search_knowledge, calculator],
+        tools=[search_knowledge, calculator, create_ticket],
         system_prompt=SYSTEM_PROMPT,
     )
 

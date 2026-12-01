@@ -98,3 +98,47 @@ def test_rate_limit_is_per_key():
     finally:
         api.RATE_LIMIT = original
         api._hits.clear()
+
+
+# ============================================================
+# 坑 5：写操作必须「只提议、不执行」
+# 模型可以建议提交工单，但不能绕过用户确认直接写
+# ============================================================
+def test_create_ticket_only_proposes(tmp_path, monkeypatch):
+    import agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "DATA_DIR", tmp_path)
+
+    sid = "test-session-1"
+    token = agent_mod.CURRENT_SESSION.set(sid)
+    try:
+        out = agent_mod.create_ticket.invoke({"summary": "耳机有质量问题", "order_id": "A1"})
+    finally:
+        agent_mod.CURRENT_SESSION.reset(token)
+
+    assert "待确认" in out, "工具返回里应说明尚未提交"
+    assert sid in agent_mod.PENDING_ACTIONS
+    assert not (tmp_path / "tickets.jsonl").exists(), "确认之前不能落库"
+
+
+def test_confirm_writes_ticket(tmp_path, monkeypatch):
+    import agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "DATA_DIR", tmp_path)
+
+    sid = "test-session-2"
+    token = agent_mod.CURRENT_SESSION.set(sid)
+    try:
+        agent_mod.create_ticket.invoke({"summary": "投诉：物流太慢", "order_id": "B2"})
+    finally:
+        agent_mod.CURRENT_SESSION.reset(token)
+
+    record = agent_mod.execute_pending(sid)
+
+    assert record is not None
+    assert record["ticket_id"].startswith("T")
+    assert (tmp_path / "tickets.jsonl").exists(), "确认之后必须落库"
+    assert sid not in agent_mod.PENDING_ACTIONS, "执行完要清掉待确认状态"
+
+    # 再确认一次应该没有待办
+    assert agent_mod.execute_pending(sid) is None

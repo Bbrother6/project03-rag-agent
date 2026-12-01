@@ -1,6 +1,10 @@
 __pycache__/
 *.pyc
+.pytest_cache/
 .env
 .venv/
 .idea/
 .vscode/
+
+# 运行时数据（工单记录等），不进仓库
+data/

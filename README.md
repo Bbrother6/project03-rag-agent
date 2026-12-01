@@ -175,6 +175,44 @@ curl -X POST http://127.0.0.1:8000/chat `
 
 **上下文怎么管**：每轮把完整历史（含工具调用与结果）存回会话表；超过 `MAX_HISTORY_MESSAGES`（默认 20 条）时，从最早的开始丢，但不会让历史以「工具结果」开头——否则 `tool_call_id` 对不上，模型会报错。
 
+### 写操作与人工确认
+
+工单工具 **只生成「待确认」动作，绝不直接写库**：
+
+```
+用户：投诉订单 A12345，耳机有质量问题
+模型：调用 create_ticket(...)          ← 工具只登记，不执行
+工具：已生成待确认工单（尚未提交）
+响应：{"answer": "...", "pending": {"type": "create_ticket", "summary": "...", "order_id": "A12345"}}
+```
+
+用户确认后才真正落库：
+
+```powershell
+curl -X POST http://127.0.0.1:8000/confirm `
+  -H "Content-Type: application/json" -H "X-API-Key: my-secret-key" `
+  -d '{"session_id":"dQupGKWe3v4","confirm":true}'
+```
+
+```json
+{"status": "created",
+ "ticket": {"ticket_id": "T9892269", "summary": "投诉：订单 A12345 耳机存在质量问题…",
+            "order_id": "A12345", "created_at": "2026-12-01 20:58:12"}}
+```
+
+设计要点：
+
+| 做法 | 原因 |
+|---|---|
+| 工具只登记 `PENDING_ACTIONS`，不写文件 | 模型可以「建议」，但不能「擅自」做不可逆操作 |
+| 执行权单独走 `/confirm` | 人看一眼再执行，是审批类 Agent 的底线 |
+| `confirm=false` 可取消 | 误提议要能撤回 |
+| 用 `contextvar` 传 session_id | 工具函数拿不到请求对象，但需要知道当前会话 |
+| `data/` 进 `.gitignore` | 工单是运行时数据，不该进仓库 |
+
+> 这是「咨询型 Agent」和「执行型 Agent」的分界线：前者只读，后者能改世界。
+> 一旦能改，权限、确认、审计就必须跟上。
+
 > 会话存在**进程内存**里：重启即丢，多 worker 之间不共享。生产要换成 Redis，并给会话加 TTL。
 
 未配置 `APP_API_KEYS` 时，启动会自动生成一个临时 key 并打印在日志里——**默认关闭而不是默认放行**，避免部署时忘记加鉴权。

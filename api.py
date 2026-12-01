@@ -27,7 +27,14 @@ from pydantic import BaseModel
 
 WEB_DIR = Path(__file__).parent / "web"
 
-from agent import MODEL_NAME, build_agent, search_knowledge
+from agent import (
+    CURRENT_SESSION,
+    MODEL_NAME,
+    PENDING_ACTIONS,
+    build_agent,
+    execute_pending,
+    search_knowledge,
+)
 
 
 # ---------- 鉴权：启动时载入允许的 key ----------
@@ -125,6 +132,12 @@ class ChatResponse(BaseModel):
     mode: str
     message_count: int
     tool_calls: list[str]
+    pending: dict | None = None   # 有待用户确认的写操作时返回
+
+
+class ConfirmRequest(BaseModel):
+    session_id: str
+    confirm: bool = True
 
 
 @app.get("/")
@@ -161,6 +174,9 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
     history = trim_history(list(_sessions.get(sid, [])))
     payload = history + [HumanMessage(content=req.question)]
 
+    # 让写操作工具知道当前是哪个会话（工具拿不到请求对象）
+    token = CURRENT_SESSION.set(sid)
+
     try:
         result = _agent.invoke({"messages": payload})
     except Exception as exc:
@@ -185,6 +201,8 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
         if "RateLimit" in name:
             raise HTTPException(status_code=503, detail="上游模型限流，请稍后重试")
         raise HTTPException(status_code=502, detail=f"上游模型调用失败（{name}）")
+    finally:
+        CURRENT_SESSION.reset(token)
 
     messages = result["messages"]
     # 把完整历史存回去（含工具调用和结果），下一轮才有上下文
@@ -200,6 +218,7 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
     return ChatResponse(
         answer=messages[-1].content,
         session_id=sid,
+        pending=PENDING_ACTIONS.get(sid),
         turn=turn,
         mode=MODEL_NAME,
         message_count=len(messages),
@@ -241,6 +260,7 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
     async def gen():
         yield sse({"type": "start", "session_id": sid})
         final_state = None
+        token = CURRENT_SESSION.set(sid)
 
         tool_seen = 0
 
@@ -273,6 +293,8 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
             print(f"[上游错误] 流式 {name}: {exc}")
             yield sse({"type": "error", "message": f"上游调用失败（{name}）"})
             return
+        finally:
+            CURRENT_SESSION.reset(token)
 
         if final_state is None:
             yield sse({"type": "error", "message": "没有拿到模型输出"})
@@ -294,6 +316,7 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
             "turn": turn,
             "message_count": len(messages),
             "tool_calls": tool_calls,
+            "pending": PENDING_ACTIONS.get(sid),
         })
 
     return StreamingResponse(
@@ -305,6 +328,31 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
             "X-Accel-Buffering": "no",   # 让 nginx 不缓冲，否则流式会变成一次性
         },
     )
+
+
+@app.get("/pending/{session_id}")
+def get_pending(session_id: str, _key: str = Depends(require_key)):
+    """查询这个会话有没有等待确认的写操作。"""
+    return {"session_id": session_id, "pending": PENDING_ACTIONS.get(session_id)}
+
+
+@app.post("/confirm")
+def confirm(req: ConfirmRequest, _key: str = Depends(require_key)):
+    """确认或取消待执行的写操作。
+
+    为什么要有这一步：写操作不可逆，必须让人看一眼再执行。
+    模型只能「提议」，执行权在用户手里。
+    """
+    check_rate_limit(_key)
+
+    if not req.confirm:
+        dropped = PENDING_ACTIONS.pop(req.session_id, None)
+        return {"status": "cancelled", "dropped": dropped}
+
+    record = execute_pending(req.session_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="没有待确认的操作")
+    return {"status": "created", "ticket": record}
 
 
 if __name__ == "__main__":
