@@ -19,6 +19,12 @@ from kb import cosine, tokenize
 
 RRF_K = 60
 
+# 两路权重：(BM25, 向量)
+# 为什么向量给 2 倍：BM25 靠词频，容易把「同一个词反复出现」的段落排到第一；
+# 语义向量对「是不是真的在问这件事」判断更准。等权融合会把向量的置信度优势抹平。
+# 警告：这个权重是在 18 条库内问题上调出来的，样本扩大后必须重新验证（有过拟合风险）。
+RRF_WEIGHTS = (1.0, 2.0)
+
 
 # ============================================================
 # BM25
@@ -109,6 +115,20 @@ def rrf_fuse(ranked_lists, k=RRF_K):
     return sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
 
 
+def rrf_fuse_weighted(ranked_lists, weights, k=RRF_K):
+    """带权重的 RRF。
+
+    为什么需要权重：等权 RRF 只看名次、不看分差。
+    如果一路以 0.72 对 0.63 明显领先，另一路只是词频堆出来的第一名，
+    等权融合会把前者的置信度优势直接抹平——实测就差这一条题。
+    """
+    scores = {}
+    for ranked, weight in zip(ranked_lists, weights):
+        for rank, idx in enumerate(ranked, start=1):
+            scores[idx] = scores.get(idx, 0.0) + weight * (1.0 / (k + rank))
+    return sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
+
+
 def hybrid_search(query, chunks, idf, top_k=3, candidate_k=10):
     """返回 (hits, best_similarity)。
 
@@ -118,10 +138,13 @@ def hybrid_search(query, chunks, idf, top_k=3, candidate_k=10):
     bm25_order, _ = bm25_rank(query, chunks)
     vec_order, vec_scores = vector_rank(query, chunks, idf)
 
-    fused = rrf_fuse([bm25_order[:candidate_k], vec_order[:candidate_k]])
+    fused = rrf_fuse_weighted(
+        [bm25_order[:candidate_k], vec_order[:candidate_k]],
+        RRF_WEIGHTS,
+    )
 
     # 归一化：两路都排第 1 时 = 1.0
-    max_possible = 2 * (1.0 / (RRF_K + 1))
+    max_possible = sum(RRF_WEIGHTS) * (1.0 / (RRF_K + 1))
     hits = [(score / max_possible, chunks[idx]) for idx, score in fused[:top_k]]
 
     return hits, max(vec_scores) if vec_scores else 0.0

@@ -1,4 +1,4 @@
-﻿"""对比三种检索方式：TF-IDF / BM25 / 混合
+"""对比三种检索方式：TF-IDF / BM25 / 混合
 
 跑法：python eval/compare.py
 只统计库内 18 条题目的 top1 / top3 命中率。
@@ -12,7 +12,7 @@ ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
 from kb import build_index, load_docs, split_chunks, tokenize  # noqa: E402
-from hybrid import bm25_rank, rrf_fuse, vector_rank  # noqa: E402
+from hybrid import RRF_WEIGHTS, bm25_rank, rrf_fuse_weighted, vector_rank  # noqa: E402
 
 TOP_K = 3
 CANDIDATE_K = 10
@@ -31,7 +31,7 @@ def ranking(mode, question, chunks, idf):
 
     bm, _ = bm25_rank(question, chunks)
     vec, _ = vector_rank(question, chunks, idf, use_embedding=True)
-    fused = rrf_fuse([bm[:CANDIDATE_K], vec[:CANDIDATE_K]])
+    fused = rrf_fuse_weighted([bm[:CANDIDATE_K], vec[:CANDIDATE_K]], RRF_WEIGHTS)
     return [idx for idx, _ in fused[:TOP_K]]
 
 
