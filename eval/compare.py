@@ -12,7 +12,14 @@ ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
 from kb import build_index, load_docs, split_chunks, tokenize  # noqa: E402
-from hybrid import RRF_WEIGHTS, bm25_rank, rrf_fuse_weighted, vector_rank  # noqa: E402
+from hybrid import (  # noqa: E402
+    RRF_WEIGHTS,
+    THRESHOLD_EMB,
+    bm25_rank,
+    hybrid_search,
+    rrf_fuse_weighted,
+    vector_rank,
+)
 
 TOP_K = 3
 CANDIDATE_K = 10
@@ -73,6 +80,26 @@ def main():
             print(f"  {name:<4} top1 {b['h1']:>2}/{b['n']:<2} {b['h1']/b['n']:>4.0%}   "
                   f"top3 {b['h3']:>2}/{b['n']:<2} {b['h3']/b['n']:>4.0%}   漏 {b['miss']}")
         print()
+
+    # ---------- 库外拒答 ----------
+    out_scope = [c for c in cases if not c["source"]]
+    if out_scope:
+        hits_by_id = {}
+        correct = 0
+        for c in out_scope:
+            _, best = hybrid_search(c["question"], chunks, idf, top_k=3)
+            ok = best < THRESHOLD_EMB
+            correct += ok
+            hits_by_id[c["id"]] = (c["question"], best, ok)
+
+        print(f"【拒答】{correct}/{len(out_scope)} = {correct/len(out_scope):.0%}"
+              f"　阈值 {THRESHOLD_EMB}")
+        for cid, (q, score, ok) in hits_by_id.items():
+            mark = "✓" if ok else "✗ 误答"
+            print(f"  {mark:<4} #{cid:<2} 最高分 {score:.3f}  {q}")
+
+        scores = [v[1] for v in hits_by_id.values()]
+        print(f"\n  库外最高分 {max(scores):.3f}　（阈值 {THRESHOLD_EMB}，越接近越危险）")
 
 
 if __name__ == "__main__":

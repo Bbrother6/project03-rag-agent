@@ -18,17 +18,11 @@ from langchain_core.tools import tool
 
 import embedding
 from kb import build_index, load_docs, split_chunks, tokenize
-from hybrid import hybrid_search
+from hybrid import THRESHOLD_EMB, THRESHOLD_TFIDF, hybrid_search
 
 BASE_URL = os.getenv("MODEL_BASE_URL", "https://api.deepseek.com")
 MODEL_NAME = os.getenv("MODEL_NAME", "deepseek-chat")
 TOP_K = 3
-
-# 拒答阈值。两种向量算法分数尺度不同，不能共用一个值：
-# - embedding 余弦：库内最低 0.538，库外最高 0.535，边界极窄，靠 20 条样本标定，样本一多就得重调
-# - TF-IDF 余弦：0.25 左右
-THRESHOLD_EMB = 0.537
-THRESHOLD_TFIDF = 0.25
 
 
 # ---------- 知识库：启动时加载一次 ----------
