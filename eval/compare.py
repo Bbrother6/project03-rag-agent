@@ -35,6 +35,26 @@ def ranking(mode, question, chunks, idf):
     return [idx for idx, _ in fused[:TOP_K]]
 
 
+def evaluate(mode, cases, chunks, idf):
+    """按分类统计 top1 / top3。"""
+    buckets = {}
+    for case in cases:
+        if not case["source"]:
+            continue
+        bucket = buckets.setdefault(case.get("cat", "全部"), {"n": 0, "h1": 0, "h3": 0, "miss": []})
+        bucket["n"] += 1
+
+        idxs = ranking(mode, case["question"], chunks, idf)
+        texts = [chunks[i]["text"] for i in idxs]
+        a1 = case["must_contain"] in texts[0]
+        a3 = any(case["must_contain"] in t for t in texts)
+        bucket["h1"] += a1
+        bucket["h3"] += a3
+        if not a1:
+            bucket["miss"].append(case["id"])
+    return buckets
+
+
 def main():
     chunks = []
     for doc in load_docs():
@@ -42,32 +62,17 @@ def main():
             chunks.append({"source": doc["source"], "text": text, "tokens": tokenize(text)})
     idf = build_index(chunks)
 
-    cases = json.loads((Path(__file__).parent / "questions.json").read_text(encoding="utf-8"))
-    in_scope = [c for c in cases if c["source"]]
+    path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "questions.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    print(f"题目文件：{path.name}　共 {len(cases)} 条\n")
 
-    print(f"{'模式':<8} {'top1':>10} {'top3':>10}")
-    print("-" * 32)
-
-    detail = {}
     for mode in ("tfidf", "bm25", "vector", "hybrid"):
-        h1 = h3 = 0
-        misses = []
-        for case in in_scope:
-            idxs = ranking(mode, case["question"], chunks, idf)
-            texts = [chunks[i]["text"] for i in idxs]
-            a1 = case["must_contain"] in texts[0]
-            a3 = any(case["must_contain"] in t for t in texts)
-            h1 += a1
-            h3 += a3
-            if not a1:
-                misses.append(case["id"])
-        n = len(in_scope)
-        detail[mode] = misses
-        print(f"{mode:<8} {h1:>4}/{n} {h1/n:>5.0%} {h3:>4}/{n} {h3/n:>5.0%}")
-
-    print("\ntop1 未命中的题号：")
-    for mode, misses in detail.items():
-        print(f"  {mode:<8} {misses}")
+        buckets = evaluate(mode, cases, chunks, idf)
+        print(f"【{mode}】")
+        for name, b in buckets.items():
+            print(f"  {name:<4} top1 {b['h1']:>2}/{b['n']:<2} {b['h1']/b['n']:>4.0%}   "
+                  f"top3 {b['h3']:>2}/{b['n']:<2} {b['h3']/b['n']:>4.0%}   漏 {b['miss']}")
+        print()
 
 
 if __name__ == "__main__":
