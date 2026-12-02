@@ -15,12 +15,15 @@
 import json
 import os
 import secrets
+import threading
 import time
 from collections import deque
 from pathlib import Path
 
 import settings  # noqa: F401  必须先加载 .env，再读环境变量
+import embedding
 import metrics
+import rerank
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -125,24 +128,46 @@ def check_rate_limit(key: str) -> None:
 OFFLINE = not bool(os.getenv("DEEPSEEK_API_KEY"))
 _agent = None if OFFLINE else build_agent(offline=False)
 
+# 预热状态：让 /health 能回答「模型加载好了没」
+_warm = {"ready": False, "ms": None, "rerank": False, "error": None}
 
-def warmup():
-    """预热：把语义模型和精排模型提前加载好。
 
-    不做的话，第一个真实用户要等几十秒——模型是懒加载的，
-    第一次调用时才去读几百 MB 的 onnx 文件。
+def _do_warmup():
+    """两段式预热。
+
+    第一段：语义模型（检索必需，约 1 秒）→ 就绪后服务就能正常回答。
+    第二段：精排模型（约 4 秒）→ 后台补上，避免首个请求卡 3 秒。
+
+    整个过程不阻塞启动：uvicorn 4.8 秒就能接请求，模型在后台慢慢暖。
     """
-    if os.getenv("WARMUP", "1") != "1":
+    t0 = time.perf_counter()
+    try:
+        embedding.embed(["预热"])
+        _warm["ready"] = True
+        _warm["ms"] = int((time.perf_counter() - t0) * 1000)
+        print(f"[预热] 语义模型就绪，耗时 {_warm['ms']} ms")
+    except Exception as exc:
+        _warm["error"] = type(exc).__name__
+        print(f"[预热] 语义模型失败：{type(exc).__name__}: {exc}")
+        return
+
+    if os.getenv("ENABLE_RERANK", "1") != "1":
         return
     try:
-        t0 = time.perf_counter()
-        search_knowledge.invoke({"query": "退款多久到账"})
-        print(f"[预热] 检索链路就绪，耗时 {int((time.perf_counter() - t0) * 1000)} ms")
+        t1 = time.perf_counter()
+        rerank.get_model()
+        _warm["rerank"] = True
+        print(f"[预热] 精排模型就绪，额外耗时 {int((time.perf_counter() - t1) * 1000)} ms")
     except Exception as exc:
-        print(f"[预热] 失败（不影响启动）：{type(exc).__name__}: {exc}")
+        print(f"[预热] 精排模型失败：{type(exc).__name__}: {exc}")
 
 
-warmup()
+if os.getenv("WARMUP", "1") == "1":
+    @app.on_event("startup")
+    def _start_warmup():
+        # 放在 startup 事件里：uvicorn 已经能接请求了再开始加载，
+        # 避免和「导入 + 启动」抢 CPU（实测能早 6 秒完成）。
+        threading.Thread(target=_do_warmup, daemon=True, name="warmup").start()
 
 
 @app.middleware("http")
@@ -198,8 +223,17 @@ def index():
 
 @app.get("/health")
 def health():
-    """健康检查：故意不鉴权，部署平台探活要用。"""
-    return {"status": "ok", "mode": "offline" if OFFLINE else MODEL_NAME}
+    """健康检查：故意不鉴权，部署平台探活要用。
+
+    `warm` 表示模型加载好了没：false 时服务能响应，但首个检索会慢。
+    """
+    return {
+        "status": "ok",
+        "mode": "offline" if OFFLINE else MODEL_NAME,
+        "warm": _warm["ready"],
+        "warmup_ms": _warm["ms"],
+        "rerank_warm": _warm["rerank"],
+    }
 
 
 @app.get("/stats")
