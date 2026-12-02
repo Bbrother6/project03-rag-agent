@@ -20,6 +20,7 @@ from collections import deque
 from pathlib import Path
 
 import settings  # noqa: F401  必须先加载 .env，再读环境变量
+import metrics
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
@@ -121,6 +122,25 @@ OFFLINE = not bool(os.getenv("DEEPSEEK_API_KEY"))
 _agent = None if OFFLINE else build_agent(offline=False)
 
 
+def warmup():
+    """预热：把语义模型和精排模型提前加载好。
+
+    不做的话，第一个真实用户要等几十秒——模型是懒加载的，
+    第一次调用时才去读几百 MB 的 onnx 文件。
+    """
+    if os.getenv("WARMUP", "1") != "1":
+        return
+    try:
+        t0 = time.perf_counter()
+        search_knowledge.invoke({"query": "退款多久到账"})
+        print(f"[预热] 检索链路就绪，耗时 {int((time.perf_counter() - t0) * 1000)} ms")
+    except Exception as exc:
+        print(f"[预热] 失败（不影响启动）：{type(exc).__name__}: {exc}")
+
+
+warmup()
+
+
 class ChatRequest(BaseModel):
     question: str
     session_id: str | None = None   # 不传就自动开一个新会话
@@ -153,15 +173,30 @@ def health():
     return {"status": "ok", "mode": "offline" if OFFLINE else MODEL_NAME}
 
 
+@app.get("/stats")
+def stats():
+    """运行指标：请求数、错误率、平均延迟、token 消耗。
+
+    不鉴权，方便本机排查；生产环境建议只在内网暴露。
+    """
+    return metrics.snapshot()
+
+
 @app.post("/chat", response_model=ChatResponse)
 def chat(req: ChatRequest, _key: str = Depends(require_key)):
     check_rate_limit(_key)
+    t_start = time.perf_counter()
 
     # 没带 session_id 就开新会话，并在响应里返回，客户端下次带上就能续聊
     sid = req.session_id or secrets.token_urlsafe(8)
 
     if OFFLINE:
         passages = search_knowledge.invoke({"query": req.question})
+        metrics.record(
+            path="/chat", status=200, session_id=sid,
+            latency_ms=int((time.perf_counter() - t_start) * 1000),
+            question_len=len(req.question), note="offline",
+        )
         return ChatResponse(
             answer=passages,
             session_id=sid,
@@ -184,6 +219,11 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
         name = type(exc).__name__
         text = f"{name} {exc}".lower()
         print(f"[上游错误] {name}: {exc}")
+        metrics.record(
+            path="/chat", status=502, session_id=sid,
+            latency_ms=int((time.perf_counter() - t_start) * 1000),
+            question_len=len(req.question), note=name,
+        )
 
         # 注意：LangChain 会把 OpenAI 的异常再包一层，类名可能是
         # OpenAIInvalidRequestError / OpenAIBadRequestError，所以连消息一起匹配。
@@ -216,6 +256,17 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
 
     turn = sum(1 for m in messages if type(m).__name__ == "HumanMessage")
 
+    answer = str(messages[-1].content)
+    tin, tout = metrics.usage_from_messages(messages)
+    metrics.record(
+        path="/chat", status=200, session_id=sid,
+        latency_ms=int((time.perf_counter() - t_start) * 1000),
+        question_len=len(req.question),
+        tokens_in=tin, tokens_out=tout,
+        tool_calls=len(tool_calls),
+        refused=("没有找到" in answer or "不知道" in answer),
+    )
+
     return ChatResponse(
         answer=messages[-1].content,
         session_id=sid,
@@ -243,6 +294,7 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
         error  {message}
     """
     check_rate_limit(_key)
+    t_start = time.perf_counter()
     sid = req.session_id or secrets.token_urlsafe(8)
 
     if OFFLINE:
@@ -294,6 +346,11 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
         except Exception as exc:
             name = type(exc).__name__
             print(f"[上游错误] 流式 {name}: {exc}")
+            metrics.record(
+                path="/chat/stream", status=502, session_id=sid,
+                latency_ms=int((time.perf_counter() - t_start) * 1000),
+                question_len=len(req.question), note=name,
+            )
             yield sse({"type": "error", "message": f"上游调用失败（{name}）"})
             return
         finally:
@@ -312,6 +369,17 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
                 tool_calls.append(f"{tc['name']}({tc['args']})")
 
         turn = sum(1 for m in messages if type(m).__name__ == "HumanMessage")
+
+        answer = str(messages[-1].content)
+        tin, tout = metrics.usage_from_messages(messages)
+        metrics.record(
+            path="/chat/stream", status=200, session_id=sid,
+            latency_ms=int((time.perf_counter() - t_start) * 1000),
+            question_len=len(req.question),
+            tokens_in=tin, tokens_out=tout,
+            tool_calls=len(tool_calls),
+            refused=("没有找到" in answer or "不知道" in answer),
+        )
 
         yield sse({
             "type": "done",

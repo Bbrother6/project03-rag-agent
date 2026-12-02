@@ -1,0 +1,7 @@
+{"ts": "2026-12-02 16:53:28", "path": "/chat", "status": 200, "latency_ms": 69177, "session": "VAFQ7yV-vM4", "q_len": 3, "tok_in": 1316, "tok_out": 85, "tools": 1, "refused": false}
+{"ts": "2026-12-02 16:53:39", "path": "/chat", "status": 200, "latency_ms": 10648, "session": "xV2025Zt7ko", "q_len": 3, "tok_in": 1316, "tok_out": 85, "tools": 1, "refused": false}
+{"ts": "2026-12-02 16:53:50", "path": "/chat", "status": 200, "latency_ms": 10905, "session": "6Gi1voqnnRE", "q_len": 3, "tok_in": 1316, "tok_out": 85, "tools": 1, "refused": false}
+{"ts": "2026-12-02 16:53:51", "path": "/chat", "status": 200, "latency_ms": 704, "session": "ni1PUgvPSBY", "q_len": 6, "tok_in": 568, "tok_out": 10, "tools": 0, "refused": true}
+{"ts": "2026-12-02 16:55:00", "path": "/chat", "status": 200, "latency_ms": 10493, "session": "KE8qXWs_Q_8", "q_len": 3, "tok_in": 1316, "tok_out": 85, "tools": 1, "refused": false}
+{"ts": "2026-12-02 16:55:12", "path": "/chat", "status": 200, "latency_ms": 12452, "session": "HyYJ49wF97Q", "q_len": 3, "tok_in": 1316, "tok_out": 85, "tools": 1, "refused": false}
+{"ts": "2026-12-02 16:55:24", "path": "/chat", "status": 200, "latency_ms": 11785, "session": "negkPmhvCb8", "q_len": 3, "tok_in": 1316, "tok_out": 85, "tools": 1, "refused": false}
