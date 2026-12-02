@@ -22,7 +22,7 @@ from pathlib import Path
 import settings  # noqa: F401  必须先加载 .env，再读环境变量
 import metrics
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from pydantic import BaseModel
@@ -141,6 +141,29 @@ def warmup():
 warmup()
 
 
+@app.middleware("http")
+async def observe_rejections(request: Request, call_next):
+    """把「被拒绝的请求」也记进统计。
+
+    为什么需要它：401（鉴权失败）、429（限流）、422（参数错）都在
+    进入接口函数体之前就返回了，函数体里的 metrics.record 根本执行不到。
+    结果就是：有人暴力试 key，/stats 却显示一切正常。
+
+    这里只记 status >= 400 的请求；成功的请求仍由接口自己记（带 token、工具调用等业务字段）。
+    """
+    t0 = time.perf_counter()
+    response = await call_next(request)
+
+    if response.status_code >= 400 and request.url.path not in ("/stats", "/health"):
+        metrics.record(
+            path=request.url.path,
+            status=response.status_code,
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            note="rejected",
+        )
+    return response
+
+
 class ChatRequest(BaseModel):
     question: str
     session_id: str | None = None   # 不传就自动开一个新会话
@@ -221,11 +244,8 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
         name = type(exc).__name__
         text = f"{name} {exc}".lower()
         print(f"[上游错误] {name}: {exc}")
-        metrics.record(
-            path="/chat", status=502, session_id=sid,
-            latency_ms=int((time.perf_counter() - t_start) * 1000),
-            question_len=len(req.question), note=name,
-        )
+        # 不再在这里记 metrics：下面的 raise 会变成 4xx/5xx 响应，
+        # 由 observe_rejections 中间件统一记录，避免同一次请求记两遍。
 
         # 注意：LangChain 会把 OpenAI 的异常再包一层，类名可能是
         # OpenAIInvalidRequestError / OpenAIBadRequestError，所以连消息一起匹配。
