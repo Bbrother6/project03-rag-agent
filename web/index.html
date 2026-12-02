@@ -320,7 +320,11 @@ async function ask(text) {
           caret.remove();
           const meta = document.createElement('div');
           meta.className = 'meta';
-          meta.textContent = `首个字 ${first}s · 总耗时 ${total}s · 第 ${ev.turn} 轮`;
+          let line = `首个字 ${first}s · 总耗时 ${total}s · 第 ${ev.turn} 轮`;
+          if (ev.tokens_in || ev.tokens_out) {
+            line += ` · ${ev.tokens_in}→${ev.tokens_out} tok`;
+          }
+          meta.textContent = line;
           bubble.appendChild(meta);
 
           // 有待确认的写操作，渲染确认按钮

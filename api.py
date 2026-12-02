@@ -154,6 +154,8 @@ class ChatResponse(BaseModel):
     message_count: int
     tool_calls: list[str]
     pending: dict | None = None   # 有待用户确认的写操作时返回
+    tokens_in: int = 0            # 本轮输入 token
+    tokens_out: int = 0           # 本轮输出 token
 
 
 class ConfirmRequest(BaseModel):
@@ -268,13 +270,15 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
     )
 
     return ChatResponse(
-        answer=messages[-1].content,
+        answer=answer,
         session_id=sid,
         pending=PENDING_ACTIONS.get(sid),
         turn=turn,
         mode=MODEL_NAME,
         message_count=len(messages),
         tool_calls=tool_calls,
+        tokens_in=tin,
+        tokens_out=tout,
     )
 
 
@@ -388,6 +392,8 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
             "message_count": len(messages),
             "tool_calls": tool_calls,
             "pending": PENDING_ACTIONS.get(sid),
+            "tokens_in": tin,
+            "tokens_out": tout,
         })
 
     return StreamingResponse(
