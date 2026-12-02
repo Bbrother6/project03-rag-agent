@@ -75,6 +75,10 @@ app = FastAPI(title="客服知识库 Agent", version="0.4.0")
 _sessions: dict[str, list] = {}
 MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "20"))
 
+# 写操作冷却：同一会话两次确认之间至少隔这么多秒
+WRITE_COOLDOWN = int(os.getenv("WRITE_COOLDOWN_SEC", "10"))
+_last_write: dict[str, float] = {}
+
 
 def trim_history(messages, limit=MAX_HISTORY_MESSAGES):
     """超长时从最早的消息开始丢，但不能从「工具结果」开始——否则模型对不上号。"""
@@ -442,6 +446,19 @@ def confirm(req: ConfirmRequest, _key: str = Depends(require_key)):
     """
     check_rate_limit(_key)
 
+    if req.confirm:
+        # 同一会话的连续写操作加冷却。
+        # 就算模型被注入、疯狂提议工单，也刷不快——爆炸半径是有限的。
+        now = time.time()
+        last = _last_write.get(req.session_id, 0.0)
+        if now - last < WRITE_COOLDOWN:
+            wait = int(WRITE_COOLDOWN - (now - last)) + 1
+            raise HTTPException(
+                status_code=429,
+                detail=f"写操作过于频繁，{wait} 秒后再试",
+                headers={"Retry-After": str(wait)},
+            )
+
     if not req.confirm:
         dropped = PENDING_ACTIONS.pop(req.session_id, None)
         # 让会话历史知道「这次提议被撤回了」，否则模型下一轮还以为待确认
@@ -453,6 +470,8 @@ def confirm(req: ConfirmRequest, _key: str = Depends(require_key)):
     record = execute_pending(req.session_id)
     if not record:
         raise HTTPException(status_code=404, detail="没有待确认的操作")
+
+    _last_write[req.session_id] = time.time()
 
     # 关键：把「已提交」写回会话历史。
     # 不写的话，历史里还留着「待确认」的工具结果，

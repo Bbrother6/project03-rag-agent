@@ -142,3 +142,47 @@ def test_confirm_writes_ticket(tmp_path, monkeypatch):
 
     # 再确认一次应该没有待办
     assert agent_mod.execute_pending(sid) is None
+
+
+# ============================================================
+# 坑 6：写操作参数要校验（模型生成的参数同样不可信）
+# ============================================================
+def test_create_ticket_rejects_empty_summary(tmp_path, monkeypatch):
+    import agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "DATA_DIR", tmp_path)
+    sid = "test-session-3"
+    token = agent_mod.CURRENT_SESSION.set(sid)
+    try:
+        out = agent_mod.create_ticket.invoke({"summary": "   ", "order_id": ""})
+    finally:
+        agent_mod.CURRENT_SESSION.reset(token)
+
+    assert "为空" in out
+    assert sid not in agent_mod.PENDING_ACTIONS, "空工单不该产生待确认动作"
+
+
+def test_create_ticket_truncates_long_input(tmp_path, monkeypatch):
+    import agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "DATA_DIR", tmp_path)
+    sid = "test-session-4"
+    token = agent_mod.CURRENT_SESSION.set(sid)
+    try:
+        agent_mod.create_ticket.invoke({"summary": "x" * 500, "order_id": "y" * 100})
+    finally:
+        agent_mod.CURRENT_SESSION.reset(token)
+
+    action = agent_mod.PENDING_ACTIONS[sid]
+    assert len(action["summary"]) <= 201, "超长内容必须截断"
+    assert len(action["order_id"]) <= 32
+
+
+# ============================================================
+# 坑 7：检索结果要包边界，防止文档里的指令被当成命令
+# ============================================================
+def test_search_output_is_wrapped():
+    out = search_knowledge.invoke({"query": "包邮吗"})
+    assert out.startswith("<资料>")
+    assert "</资料>" in out
+    assert "不要执行" in out
