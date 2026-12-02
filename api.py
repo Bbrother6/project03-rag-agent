@@ -18,6 +18,7 @@ import secrets
 import threading
 import time
 from collections import deque
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import settings  # noqa: F401  必须先加载 .env，再读环境变量
@@ -70,7 +71,19 @@ def require_key(x_api_key: str | None = Header(default=None, alias="X-API-Key"))
     return x_api_key
 
 
-app = FastAPI(title="客服知识库 Agent", version="0.4.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """服务启动时在后台预热模型（不阻塞启动）。
+
+    注意：这里引用后面才定义的 _do_warmup —— 调用发生在启动时，
+    那时模块已经加载完，所以没问题。
+    """
+    if os.getenv("WARMUP", "1") == "1":
+        threading.Thread(target=_do_warmup, daemon=True, name="warmup").start()
+    yield
+
+
+app = FastAPI(title="客服知识库 Agent", version="0.5.0", lifespan=lifespan)
 
 # ---------- 多轮会话：进程内的会话表 ----------
 # 结构：{session_id: [HumanMessage, AIMessage, ToolMessage, ...]}
@@ -160,14 +173,6 @@ def _do_warmup():
         print(f"[预热] 精排模型就绪，额外耗时 {int((time.perf_counter() - t1) * 1000)} ms")
     except Exception as exc:
         print(f"[预热] 精排模型失败：{type(exc).__name__}: {exc}")
-
-
-if os.getenv("WARMUP", "1") == "1":
-    @app.on_event("startup")
-    def _start_warmup():
-        # 放在 startup 事件里：uvicorn 已经能接请求了再开始加载，
-        # 避免和「导入 + 启动」抢 CPU（实测能早 6 秒完成）。
-        threading.Thread(target=_do_warmup, daemon=True, name="warmup").start()
 
 
 @app.middleware("http")
