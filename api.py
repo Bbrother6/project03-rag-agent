@@ -39,6 +39,7 @@ from agent import (
     PENDING_ACTIONS,
     build_agent,
     execute_pending,
+    rebuild_index,
     search_knowledge,
 )
 
@@ -248,6 +249,20 @@ def stats():
     不鉴权，方便本机排查；生产环境建议只在内网暴露。
     """
     return metrics.snapshot()
+
+
+@app.post("/admin/reindex")
+def admin_reindex(_key: str = Depends(require_key)):
+    """重建知识库索引，不用重启服务。
+
+    改完 docs/ 下的文档后调它，下一次提问就能检索到新内容。
+    返回里带「这次变了哪些文件」，方便确认更新有没有生效。
+    """
+    t0 = time.perf_counter()
+    state = rebuild_index()
+    ms = int((time.perf_counter() - t0) * 1000)
+    metrics.record(path="/admin/reindex", status=200, latency_ms=ms, note="reindex")
+    return {"status": "ok", "elapsed_ms": ms, **state}
 
 
 @app.post("/chat", response_model=ChatResponse)

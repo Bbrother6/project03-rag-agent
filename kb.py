@@ -2,9 +2,11 @@
 # 用 TF-IDF 代替 embedding，把 RAG 的完整流程跑一遍。
 # 运行：python kb.py
 
+import hashlib
 import math
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 DOCS_DIR = Path(__file__).parent / "docs"
@@ -12,9 +14,21 @@ DOCS_DIR = Path(__file__).parent / "docs"
 
 # ---------- 第 1 步：读文档 ----------
 def load_docs():
+    """读全部文档，并带上元数据。
+
+    为什么带 hash：判断「这篇文档变没变」，是增量更新的基础。
+    为什么带 updated_at：回答时能说明依据是哪天的政策。
+    """
     docs = []
     for path in sorted(DOCS_DIR.glob("*.txt")):
-        docs.append({"source": path.name, "text": path.read_text(encoding="utf-8")})
+        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
+        docs.append({
+            "source": path.name,
+            "text": text,
+            "hash": hashlib.sha1(raw).hexdigest()[:12],
+            "updated_at": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d"),
+        })
     return docs
 
 

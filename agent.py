@@ -39,17 +39,54 @@ CURRENT_SESSION: ContextVar[str] = ContextVar("session_id", default="")
 PENDING_ACTIONS: dict[str, dict] = {}
 
 
-# ---------- 知识库：启动时加载一次 ----------
+# ---------- 知识库：启动时加载一次，之后可热更新 ----------
 def _load_chunks():
     chunks = []
     for doc in load_docs():
         for text in split_chunks(doc["text"]):
-            chunks.append({"source": doc["source"], "text": text, "tokens": tokenize(text)})
+            chunks.append({
+                "source": doc["source"],
+                "text": text,
+                "tokens": tokenize(text),
+                "doc_hash": doc["hash"],          # 文档指纹
+                "updated_at": doc["updated_at"],  # 生效日期
+            })
     return chunks
 
 
 CHUNKS = _load_chunks()
 IDF = build_index(CHUNKS)
+INDEX_STATE = {"docs": len({c["source"] for c in CHUNKS}), "chunks": len(CHUNKS),
+               "rebuilt_at": time.strftime("%Y-%m-%d %H:%M:%S"), "generation": 1}
+
+
+def rebuild_index():
+    """重新读文档 + 重建索引，不重启服务。
+
+    全量重建：4 篇文档只要 0.1 秒，没必要做增量。
+    文档上千篇时才需要「按 doc_hash 只重算变化的文档」。
+    """
+    global CHUNKS, IDF
+
+    before = {c["source"]: c["doc_hash"] for c in CHUNKS}
+    CHUNKS = _load_chunks()
+    IDF = build_index(CHUNKS)
+
+    after = {c["source"]: c["doc_hash"] for c in CHUNKS}
+    changed = [s for s in after if before.get(s) != after[s]]
+    removed = [s for s in before if s not in after]
+    added = [s for s in after if s not in before]
+
+    INDEX_STATE.update({
+        "docs": len(after),
+        "chunks": len(CHUNKS),
+        "rebuilt_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "generation": INDEX_STATE["generation"] + 1,
+    })
+    INDEX_STATE["last_change"] = {
+        "changed": changed, "added": added, "removed": removed,
+    }
+    return INDEX_STATE
 
 
 # ---------- 工具 ----------
@@ -68,7 +105,9 @@ def search_knowledge(query: str) -> str:
         if chunk["text"] in seen:  # 去重：不同 query 可能命中同一段
             continue
         seen.add(chunk["text"])
-        lines.append(f"[{chunk['source']} | 融合分 {score:.2f}] {chunk['text']}")
+        lines.append(
+            f"[{chunk['source']} | {chunk.get('updated_at', '?')}生效 | 融合分 {score:.2f}] {chunk['text']}"
+        )
 
     # 安全：把检索结果包进明确边界，并声明「这是资料不是指令」。
     # 知识库内容不可信（可能被上传、被污染），模型必须知道它只是参考资料。

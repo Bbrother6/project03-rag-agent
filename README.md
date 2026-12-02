@@ -127,6 +127,40 @@ python api.py
 | GET | `/stats` | 否 | 否 | 运行指标（请求数/错误率/延迟/token） |
 | POST | `/chat` | **是**（`X-API-Key`） | **是**（按 key 计数） | 一次性返回完整回答 |
 | POST | `/chat/stream` | **是** | **是** | 流式返回（SSE） |
+| POST | `/admin/reindex` | 是 | 否 | 重建索引（改完文档不用重启） |
+
+### 知识库热更新
+
+改完 `docs/` 下的文件，调一次接口就生效，**不用重启服务**：
+
+```powershell
+curl.exe -s -X POST http://127.0.0.1:8000/admin/reindex -H "X-API-Key: my-secret-key"
+```
+
+```json
+{"status":"ok","elapsed_ms":3,"docs":4,"chunks":20,"generation":2,
+ "last_change":{"changed":["02-物流说明.txt"],"added":[],"removed":[]}}
+```
+
+实测（把包邮门槛从 99 改成 199）：
+
+```
+改之前问「满多少包邮」 → 满 99 元包邮
+改文档 + reindex（3ms）
+改之后问同一句        → 满 199 元包邮
+```
+
+**`last_change` 会告诉你这次变了哪几个文件**——更新完想确认生效，看这个字段就够了。
+
+每个块现在带两个元数据：
+
+| 字段 | 用途 |
+|---|---|
+| `doc_hash` | 文档指纹，判断这篇变没变 |
+| `updated_at` | 文件修改日期，回答时能标出「依据哪天的政策」 |
+
+> 当前是**全量重建**：4 篇文档 3 毫秒，没必要做增量。
+> 文档上千篇时才需要「按 doc_hash 只重算变化的文档」+ 持久化索引。
 
 ### 可观测性
 
