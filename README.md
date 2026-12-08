@@ -1,11 +1,14 @@
 # 客服知识库 Agent（Agentic RAG）
 
+![CI](https://github.com/Bbrother6/project03-rag-agent/actions/workflows/ci.yml/badge.svg)
+
 一个把「知识库检索」做成工具、交给大模型自主调用的客服问答 Agent。
 
 - 不需要向量数据库，纯 Python + TF-IDF 就能跑
 - 有 API key 走真模型，没有则进入离线演示模式
 - 检索结果带来源和相似度分数，回答可追溯
 - 低置信检索会主动兜底为「没有找到」，抑制幻觉
+- 12 个单测 + GitHub Actions 每次 push 自动跑
 
 ## 架构
 

@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # 只装「跑测试必需」的依赖，故意不装 fastembed。
+      # 原因：fastembed 会在运行时下载几百 MB 的模型，CI 里太慢太脆。
+      # 不装时 embedding.available() 返回 False，检索自动退回 TF-IDF，
+      # 单测测的是逻辑（截断/拒答/限流/写操作），不依赖语义模型。
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install "langchain>=1.5" "langchain-openai>=1.8" \
+                      "fastapi>=0.110" "uvicorn>=0.27" \
+                      "pydantic>=2" python-dotenv pytest
+
+      - name: 跑单元测试
+        env:
+          WARMUP: "0"
+          ENABLE_RERANK: "0"
+        run: pytest -q
+
+      - name: 检查能否导入（防止语法/循环导入问题）
+        env:
+          WARMUP: "0"
+        run: python -c "import api; print('import ok')"
