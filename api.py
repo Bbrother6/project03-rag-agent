@@ -28,7 +28,7 @@ import rerank
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from pydantic import BaseModel
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -105,6 +105,33 @@ def trim_history(messages, limit=MAX_HISTORY_MESSAGES):
     while kept and type(kept[0]).__name__ != "HumanMessage":
         kept.pop(0)
     return kept or list(messages[-1:])
+
+
+TOOL_RESULT_KEEP = int(os.getenv("TOOL_RESULT_KEEP", "120"))
+
+
+def slim_history(messages, keep=TOOL_RESULT_KEEP):
+    """把历史里的工具结果截断，降低每轮重发的 token。
+
+    为什么需要：工具一次返回 3 段资料（几百字），而每轮都要把完整历史
+    重发给模型。聊三轮 = 把三轮的资料反复发一遍。
+
+    坑（我踩过）：第一版写的是「保留最后一条工具结果」，
+    结果一条都没精简掉——因为历史是在「本轮检索之前」构建的，
+    历史里最新那条工具结果其实是上一轮的，早就不需要原文了。
+    所以这里对历史里所有工具结果一视同仁，全部截断。
+    """
+    out = []
+    for m in messages:
+        if type(m).__name__ == "ToolMessage":
+            text = str(m.content)
+            if len(text) > keep:
+                m = ToolMessage(
+                    content=text[:keep] + "…（历史检索结果已精简）",
+                    tool_call_id=m.tool_call_id,
+                )
+        out.append(m)
+    return out
 
 # ---------- 限流：每个 key 每分钟最多 N 次（滑动窗口） ----------
 # 为什么用滑动窗口而不是固定窗口：
@@ -289,8 +316,7 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
             tool_calls=[f"search_knowledge({req.question})"],
         )
 
-    # 取历史 + 追加这一句，一起发给模型
-    history = trim_history(list(_sessions.get(sid, [])))
+    history = slim_history(trim_history(list(_sessions.get(sid, []))))
     payload = history + [HumanMessage(content=req.question)]
 
     # 让写操作工具知道当前是哪个会话（工具拿不到请求对象）
@@ -388,8 +414,7 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
                        "message_count": 0, "tool_calls": []})
 
         return StreamingResponse(gen_offline(), media_type="text/event-stream")
-
-    history = trim_history(list(_sessions.get(sid, [])))
+    history = slim_history(trim_history(list(_sessions.get(sid, []))))
     payload = history + [HumanMessage(content=req.question)]
 
     async def gen():
