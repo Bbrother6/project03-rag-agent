@@ -62,7 +62,14 @@ API_KEYS = load_api_keys()
 
 def require_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")):
     """FastAPI 依赖注入：每个需要鉴权的接口挂上它就行。"""
-    if not x_api_key or not any(secrets.compare_digest(x_api_key, k) for k in API_KEYS):
+    # 「没带」和「带错了」分开报，否则调试时分不清是哪种
+    if not x_api_key:
+        raise HTTPException(
+            status_code=401,
+            detail="缺少 X-API-Key 请求头",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+    if not any(secrets.compare_digest(x_api_key, k) for k in API_KEYS):
         # compare_digest 是恒定时间比较，避免通过响应时间猜 key
         raise HTTPException(
             status_code=401,
