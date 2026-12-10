@@ -574,5 +574,63 @@ def confirm(req: ConfirmRequest, _key: str = Depends(require_key)):
     return {"status": "created", "ticket": record}
 
 
+# ============================================================
+# LangGraph 版（与上面的手写链路并存，用于对比和演示）
+# 差别：中断与恢复由框架的 checkpointer 负责，不靠 PENDING_ACTIONS 字典
+# ============================================================
+class GraphChatRequest(BaseModel):
+    question: str
+    thread_id: str | None = None
+
+
+@app.post("/graph/chat")
+def graph_chat(req: GraphChatRequest, _key: str = Depends(require_key)):
+    """LangGraph 版问答。如果触发写操作，会停在执行前，返回 pending。"""
+    import graph_agent
+
+    check_rate_limit(_key)
+    tid = req.thread_id or secrets.token_urlsafe(8)
+    t0 = time.perf_counter()
+
+    graph_agent.start(req.question, tid)
+    pending = graph_agent.pending_action(tid)
+
+    metrics.record(path="/graph/chat", status=200, session_id=tid,
+                   latency_ms=int((time.perf_counter() - t0) * 1000),
+                   question_len=len(req.question))
+
+    return {
+        "thread_id": tid,
+        "answer": graph_agent.last_answer(tid),
+        "pending": pending,
+        "stopped_at": list(graph_agent.graph.get_state(graph_agent.cfg(tid)).next),
+    }
+
+
+@app.post("/graph/confirm")
+def graph_confirm(req: ConfirmRequest, _key: str = Depends(require_key)):
+    """从断点继续执行写操作。"""
+    import graph_agent
+
+    check_rate_limit(_key)
+    if not graph_agent.pending_action(req.session_id):
+        raise HTTPException(status_code=404, detail="没有待确认的操作")
+
+    graph_agent.confirm(req.session_id)
+    return {
+        "status": "created",
+        "answer": graph_agent.last_answer(req.session_id),
+        "stopped_at": list(graph_agent.graph.get_state(graph_agent.cfg(req.session_id)).next),
+    }
+
+
+@app.get("/graph/pending/{thread_id}")
+def graph_pending(thread_id: str, _key: str = Depends(require_key)):
+    """查这个 thread 有没有停在待确认状态。"""
+    import graph_agent
+
+    return {"thread_id": thread_id, "pending": graph_agent.pending_action(thread_id)}
+
+
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=8000)

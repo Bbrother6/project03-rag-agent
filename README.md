@@ -371,7 +371,49 @@ curl -X POST http://127.0.0.1:8000/confirm `
 > 这是「咨询型 Agent」和「执行型 Agent」的分界线：前者只读，后者能改世界。
 > 一旦能改，权限、确认、审计就必须跟上。
 
+### LangGraph 版实现（与手写版并存）
+
+同一套语义，用框架表达：`graph_agent.py` + `/graph/*` 三个接口。
+
+```powershell
+# 1. 提问（只读直接答；写操作会停住）
+curl.exe -s -X POST http://127.0.0.1:8000/graph/chat `
+  -H "Content-Type: application/json" -H "X-API-Key: my-secret-key" `
+  -d '{"question":"订单 B777 屏幕碎了，帮我提交工单"}'
+# → {"stopped_at": ["write"], "pending": {...}, "answer": "我先按你的要求登记…"}
+
+# 2. 确认（从断点继续）
+curl.exe -s -X POST http://127.0.0.1:8000/graph/confirm `
+  -H "Content-Type: application/json" -H "X-API-Key: my-secret-key" `
+  -d '{"session_id":"<thread_id>","confirm":true}'
+# → {"stopped_at": [], "answer": "工单已提交，工单号 T7873670…"}
+```
+
+| 手写版（`agent.py`） | LangGraph 版（`graph_agent.py`） |
+|---|---|
+| `for` 循环 + `break` | `StateGraph` + 条件边 `route()` |
+| `PENDING_ACTIONS` 字典 | `MemorySaver` checkpointer 自动存快照 |
+| `POST /confirm` → `execute_pending()` | `graph.invoke(None, cfg)` 从断点继续 |
+| `session_id` | `thread_id` |
+
+关键的两行：
+
+```python
+graph.compile(
+    checkpointer=MemorySaver(),     # 每步存快照，才能停下再继续
+    interrupt_before=["write"],     # 执行写节点之前停住，等人确认
+)
+```
+
+**为什么两套都留着**：手写版已被 12 个测试覆盖、在跑；新实现先并存验证，
+稳定后再考虑替换——这叫**可回退的重构**，而不是直接改主干。
+
+**一个坑**：确认后模型仍说「请回复确认」，因为工具描述里写着「只登记待确认」。
+修法是把工具返回改成「已正式提交并生效，用户已确认过，不要再让用户确认」。
+
 > 会话存在**进程内存**里：重启即丢，多 worker 之间不共享。生产要换成 Redis，并给会话加 TTL。
+
+> LangGraph 版的 checkpointer 也是内存版（`MemorySaver`），生产要换 `SqliteSaver` / `PostgresSaver`。
 
 未配置 `APP_API_KEYS` 时，启动会自动生成一个临时 key 并打印在日志里——**默认关闭而不是默认放行**，避免部署时忘记加鉴权。
 
