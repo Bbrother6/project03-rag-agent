@@ -307,6 +307,9 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
     # 没带 session_id 就开新会话，并在响应里返回，客户端下次带上就能续聊
     sid = req.session_id or secrets.token_urlsafe(8)
 
+    # 本轮开始前会话里是否已有待确认动作（用于判断「本轮是否新产生」）
+    pending_before = PENDING_ACTIONS.get(sid)
+
     if OFFLINE:
         passages = search_knowledge.invoke({"query": req.question})
         metrics.record(
@@ -380,10 +383,12 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
         refused=("没有找到" in answer or "不知道" in answer),
     )
 
+    pending_now = PENDING_ACTIONS.get(sid)
     return ChatResponse(
         answer=answer,
         session_id=sid,
-        pending=PENDING_ACTIONS.get(sid),
+        # 只有本轮新产生的待确认动作才返回（不然每轮都会再渲染一个确认框）
+        pending=pending_now if pending_now is not pending_before else None,
         turn=turn,
         mode=MODEL_NAME,
         message_count=len(messages),
@@ -411,6 +416,9 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
     check_rate_limit(_key)
     t_start = time.perf_counter()
     sid = req.session_id or secrets.token_urlsafe(8)
+
+    # 本轮开始前是否已有待确认动作
+    pending_before = PENDING_ACTIONS.get(sid)
 
     if OFFLINE:
         async def gen_offline():
@@ -495,13 +503,15 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
             refused=("没有找到" in answer or "不知道" in answer),
         )
 
+        pending_now = PENDING_ACTIONS.get(sid)
         yield sse({
             "type": "done",
             "session_id": sid,
             "turn": turn,
             "message_count": len(messages),
             "tool_calls": tool_calls,
-            "pending": PENDING_ACTIONS.get(sid),
+            # 只有本轮新产生的才返回，否则前端每轮都会多渲染一个确认框
+            "pending": pending_now if pending_now is not pending_before else None,
             "tokens_in": tin,
             "tokens_out": tout,
         })
