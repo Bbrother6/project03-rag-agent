@@ -194,6 +194,18 @@ function addRow(role, text) {
 function scrollDown() { chatEl.scrollTop = chatEl.scrollHeight; }
 
 // ---------- 待确认写操作 ----------
+// 同一会话后端只保存「一个」待确认动作，但前端可能渲染出多个框
+// （每一轮模型又调一次 create_ticket 就会多一个）。
+// 所以：新框出现、或任意一个框被确认/取消后，其它框都必须失效，
+// 否则会出现「已经提交了，上面的框还能点取消」。
+const confirmBoxes = [];
+
+function disableOtherConfirms(msg, except) {
+  for (const c of confirmBoxes) {
+    if (c !== except) c.disable(msg);
+  }
+}
+
 async function renderConfirm(bubble, sid, pending) {
   const box = document.createElement('div');
   box.className = 'confirm';
@@ -220,6 +232,13 @@ async function renderConfirm(bubble, sid, pending) {
     scrollDown();
   };
 
+  const handler = {
+    disable: (msg) => {
+      if (yes.disabled) return;      // 只失效一次
+      finish(msg);
+    },
+  };
+
   const call = async (ok) => {
     yes.disabled = true;
     no.disabled = true;
@@ -230,9 +249,14 @@ async function renderConfirm(bubble, sid, pending) {
         body: JSON.stringify({ session_id: sid, confirm: ok })
       });
       const d = await resp.json();
-      if (!ok) return finish('已取消');
+      if (!ok) {
+        finish('已取消');
+        disableOtherConfirms('已失效：该会话的待确认操作已处理', handler);
+        return;
+      }
       if (!resp.ok) return finish('提交失败：' + (d.detail || resp.status));
       finish('已提交，工单号 ' + d.ticket.ticket_id);
+      disableOtherConfirms('已失效：该会话的待确认操作已处理', handler);
     } catch (e) {
       finish('提交失败：' + e);
     }
@@ -244,6 +268,11 @@ async function renderConfirm(bubble, sid, pending) {
   box.appendChild(yes);
   box.appendChild(no);
   bubble.appendChild(box);
+
+  // 新框出现时，旧的框一律失效（后端只认最新那个）
+  disableOtherConfirms('已失效：出现了新的待确认操作', handler);
+  confirmBoxes.push(handler);
+
   scrollDown();
 }
 
