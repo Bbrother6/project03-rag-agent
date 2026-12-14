@@ -12,6 +12,10 @@ from pathlib import Path
 
 MODEL_NAME = "BAAI/bge-small-zh-v1.5"
 
+# 模型缓存放到项目目录下，不要放系统 %TEMP%
+# 原因：Windows 清理临时文件会把几百 MB 的模型删掉，下次启动又要重新下载
+CACHE_DIR = Path(__file__).parent / ".cache"
+
 _model = None
 _checked = False
 
@@ -38,7 +42,7 @@ def get_model():
         os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
         from fastembed import TextEmbedding
 
-        _model = TextEmbedding(MODEL_NAME)
+        _model = TextEmbedding(MODEL_NAME, cache_dir=str(CACHE_DIR))
     return _model
 
 

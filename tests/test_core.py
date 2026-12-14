@@ -186,3 +186,37 @@ def test_search_output_is_wrapped():
     assert out.startswith("<资料>")
     assert "</资料>" in out
     assert "不要执行" in out
+
+
+# ============================================================
+# LangGraph 版：结构 + 路由（不需要调模型，CI 也能跑）
+# ============================================================
+def test_graph_structure_has_write_interrupt():
+    import graph_agent
+
+    g = graph_agent.graph.get_graph()
+    names = set(g.nodes.keys())
+    assert {"model", "read", "write"} <= names, "三个节点都要在"
+    assert graph_agent.graph.checkpointer is not None, "必须配 checkpointer，否则无法中断恢复"
+
+
+def test_graph_route_decision():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    import graph_agent
+
+    # 没工具调用 → 结束
+    s1 = {"messages": [HumanMessage(content="你好"), AIMessage(content="你好")]}
+    assert graph_agent.route(s1) == "end"
+
+    # 只读工具 → read
+    s2 = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "search_knowledge", "args": {"query": "包邮"}, "id": "c1"}
+    ])]}
+    assert graph_agent.route(s2) == "read"
+
+    # 写工具 → write（会触发 interrupt_before）
+    s3 = {"messages": [AIMessage(content="", tool_calls=[
+        {"name": "create_ticket", "args": {"summary": "坏了"}, "id": "c2"}
+    ])]}
+    assert graph_agent.route(s3) == "write"

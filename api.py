@@ -373,7 +373,10 @@ def chat(req: ChatRequest, _key: str = Depends(require_key)):
     turn = sum(1 for m in messages if type(m).__name__ == "HumanMessage")
 
     answer = str(messages[-1].content)
-    tin, tout = metrics.usage_from_messages(messages)
+    # 只统计本轮新增的消息。messages 里含有历史，历史里每条 AIMessage 都带
+    # usage_metadata，全部求和会把前几轮的 token 重复累加（实测第 2 轮就从
+    # 1984 虚报成 3576）。
+    tin, tout = metrics.usage_from_messages(messages[len(payload):])
     metrics.record(
         path="/chat", status=200, session_id=sid,
         latency_ms=int((time.perf_counter() - t_start) * 1000),
@@ -493,7 +496,8 @@ async def chat_stream(req: ChatRequest, _key: str = Depends(require_key)):
         turn = sum(1 for m in messages if type(m).__name__ == "HumanMessage")
 
         answer = str(messages[-1].content)
-        tin, tout = metrics.usage_from_messages(messages)
+        # 同样只算本轮新增（否则历史里的 usage 会被重复累加）
+        tin, tout = metrics.usage_from_messages(messages[len(payload):])
         metrics.record(
             path="/chat/stream", status=200, session_id=sid,
             latency_ms=int((time.perf_counter() - t_start) * 1000),
@@ -602,18 +606,23 @@ def graph_chat(req: GraphChatRequest, _key: str = Depends(require_key)):
     tid = req.thread_id or secrets.token_urlsafe(8)
     t0 = time.perf_counter()
 
+    n0 = graph_agent.message_count(tid)
     graph_agent.start(req.question, tid)
     pending = graph_agent.pending_action(tid)
+    tin, tout = graph_agent.usage_since(tid, n0)
 
     metrics.record(path="/graph/chat", status=200, session_id=tid,
                    latency_ms=int((time.perf_counter() - t0) * 1000),
-                   question_len=len(req.question))
+                   question_len=len(req.question),
+                   tokens_in=tin, tokens_out=tout)
 
     return {
         "thread_id": tid,
         "answer": graph_agent.last_answer(tid),
         "pending": pending,
         "stopped_at": list(graph_agent.graph.get_state(graph_agent.cfg(tid)).next),
+        "tokens_in": tin,
+        "tokens_out": tout,
     }
 
 
@@ -626,11 +635,17 @@ def graph_confirm(req: ConfirmRequest, _key: str = Depends(require_key)):
     if not graph_agent.pending_action(req.session_id):
         raise HTTPException(status_code=404, detail="没有待确认的操作")
 
+    n0 = graph_agent.message_count(req.session_id)
     graph_agent.confirm(req.session_id)
+    tin, tout = graph_agent.usage_since(req.session_id, n0)
+    metrics.record(path="/graph/confirm", status=200, session_id=req.session_id,
+                   latency_ms=0, tokens_in=tin, tokens_out=tout)
     return {
         "status": "created",
         "answer": graph_agent.last_answer(req.session_id),
         "stopped_at": list(graph_agent.graph.get_state(graph_agent.cfg(req.session_id)).next),
+        "tokens_in": tin,
+        "tokens_out": tout,
     }
 
 

@@ -168,3 +168,29 @@ def last_answer(thread_id: str) -> str:
         if isinstance(m, AIMessage) and m.content:
             return str(m.content)
     return ""
+
+
+def message_count(thread_id: str) -> int:
+    """当前线程有多少条消息（用来算本轮新增了多少）。"""
+    snap = graph.get_state(cfg(thread_id))
+    if not snap.values:
+        return 0
+    return len(snap.values.get("messages", []))
+
+
+def usage_since(thread_id: str, n0: int):
+    """第 n0 条之后新增消息的 token 用量。
+
+    和手写版一样，只统计本轮——整段历史里每条 AIMessage 都带 usage，
+    全加起来会重复累加。
+    """
+    snap = graph.get_state(cfg(thread_id))
+    if not snap.values:
+        return 0, 0
+    msgs = snap.values.get("messages", [])[n0:]
+    tin = tout = 0
+    for m in msgs:
+        u = getattr(m, "usage_metadata", None) or {}
+        tin += int(u.get("input_tokens", 0) or 0)
+        tout += int(u.get("output_tokens", 0) or 0)
+    return tin, tout

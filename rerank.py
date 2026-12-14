@@ -11,6 +11,7 @@
 """
 
 import os
+from pathlib import Path
 
 MODEL_NAME = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3-int8")
 
@@ -38,7 +39,9 @@ def get_model():
         os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
         from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-        _model = TextCrossEncoder(MODEL_NAME)
+        # 缓存放项目目录，避免被系统清理临时文件时删掉（会重新下载 600MB）
+        cache_dir = Path(__file__).parent / ".cache"
+        _model = TextCrossEncoder(MODEL_NAME, cache_dir=str(cache_dir))
     return _model
 
 
